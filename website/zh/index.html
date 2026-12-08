@@ -3,9 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenPayGate — 开源非托管多链 USDT / USDC 支付网关（0% 手续费 · 自托管）</title>
-  <meta name="description" content="OpenPayGate 是一款开源、自托管、100% 非托管的多链稳定币（USDT / USDC）支付网关。0% 交易抽成，永不触碰私钥，单 Go 二进制 + SQLite，1C1G VPS 一条命令 Docker 部署，原生兼容易支付（独角数卡 / V2Board / XBoard）。" />
-  <meta name="keywords" content="OpenPayGate, 开源USDT支付网关, 非托管USDC收款, 独角支付开源替代, 自托管加密货币收银台, 易支付USDT, TRC20 USDT收款, 0手续费稳定币网关, V2Board USDT插件, 独角数卡USDT" />
+  <title>OpenPayGate — 0% 手续费开源非托管 USDT/USDC 支付网关</title>
+  <meta name="description" content="OpenPayGate 是一款开源、自托管、100% 非托管的多链稳定币（USDT / USDC）支付网关。0% 交易抽成，永不触碰私钥，单 Go 二进制 + SQLite，支持 Tron、Solana、BSC、Base、Ethereum、Polygon、Arbitrum，原生兼容易支付（独角数卡 / V2Board / XBoard）。" />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
   <meta name="author" content="OpenPayGate" />
   <meta name="theme-color" content="#4F46E5" />
@@ -14,6 +13,7 @@
   <link rel="alternate" hreflang="zh-CN" href="https://openpaygate.org/zh/" />
   <link rel="alternate" hreflang="en" href="https://openpaygate.org/" />
   <link rel="alternate" hreflang="x-default" href="https://openpaygate.org/" />
+  <link rel="alternate" type="text/plain" title="LLMs Index" href="https://openpaygate.org/llms.txt" />
   <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
   <link rel="icon" type="image/x-icon" href="../favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png" />
@@ -27,49 +27,90 @@
   <meta property="og:site_name" content="OpenPayGate" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:locale:alternate" content="en_US" />
-  <meta property="og:title" content="OpenPayGate — 100% 非托管多链 USDT / USDC 开源支付网关" />
-  <meta property="og:description" content="资金直达你自己的钱包地址，0% 平台抽成、零私钥存储、内置防分叉回滚与孤儿补单、原生兼容易支付，1 条命令 Docker 部署。" />
+  <meta property="og:title" content="OpenPayGate — 0% 手续费开源非托管多链 USDT / USDC 支付网关" />
+  <meta property="og:description" content="资金直达你自己的钱包地址，0% 平台抽成、零私钥存储、支持 7 条主流公链、内置防分叉回滚与孤儿补单、原生兼容易支付，1 条命令 Docker 部署。" />
   <meta property="og:url" content="https://openpaygate.org/zh/" />
-  <meta property="og:image" content="https://openpaygate.org/assets/checkout.png" />
-  <meta property="og:image:alt" content="OpenPayGate 多链稳定币托管收银台界面预览" />
+  <meta property="og:image" content="https://openpaygate.org/assets/og-card.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="OpenPayGate — 0% 手续费开源非托管多链 USDT / USDC 支付网关" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="OpenPayGate — 开源非托管多链 USDT / USDC 支付网关" />
-  <meta name="twitter:description" content="0% 抽成 · 永不存私钥 · 单 Go 二进制 + SQLite · 支持 Tron、BSC、Base、Ethereum、Polygon、Arbitrum。" />
-  <meta name="twitter:image" content="https://openpaygate.org/assets/checkout.png" />
+  <meta name="twitter:title" content="OpenPayGate — 0% 手续费开源非托管 USDT / USDC 支付网关" />
+  <meta name="twitter:description" content="0% 抽成 · 永不存私钥 · 单 Go 二进制 + SQLite · 支持 Tron、Solana、BSC、Base、Ethereum、Polygon、Arbitrum。" />
+  <meta name="twitter:image" content="https://openpaygate.org/assets/og-card.png" />
+  <meta name="twitter:image:alt" content="OpenPayGate — 0% 手续费开源非托管多链 USDT / USDC 支付网关" />
 
-  <!-- Structured Data (JSON-LD for Search Engines & AI Generative Engines) -->
+  <!-- Structured Data (JSON-LD) -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@graph": [
       {
-        "@type": "WebSite",
-        "@id": "https://openpaygate.org/zh/#website",
+        "@type": "Organization",
+        "@id": "https://openpaygate.org/#organization",
         "name": "OpenPayGate",
-        "url": "https://openpaygate.org/zh/",
-        "inLanguage": "zh-CN",
+        "url": "https://openpaygate.org/",
+        "logo": {
+          "@type": "ImageObject",
+          "url": "https://openpaygate.org/assets/brand/openpaygate-logo-rounded-512.png",
+          "width": 512,
+          "height": 512
+        },
+        "sameAs": [
+          "https://github.com/openpaygate/open-pay-gate"
+        ]
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://openpaygate.org/#website",
+        "name": "OpenPayGate",
+        "url": "https://openpaygate.org/",
+        "publisher": {
+          "@id": "https://openpaygate.org/#organization"
+        },
+        "inLanguage": ["en", "zh-CN"],
         "description": "OpenPayGate 开源、自托管、100% 非托管多链稳定币（USDT / USDC）支付网关官方网站。"
       },
       {
-        "@type": "SoftwareApplication",
-        "@id": "https://openpaygate.org/zh/#software",
+        "@type": "WebPage",
+        "@id": "https://openpaygate.org/zh/#webpage",
+        "url": "https://openpaygate.org/zh/",
+        "name": "OpenPayGate — 0% 手续费开源非托管 USDT/USDC 支付网关",
+        "inLanguage": "zh-CN",
+        "isPartOf": {
+          "@id": "https://openpaygate.org/#website"
+        },
+        "about": {
+          "@id": "https://openpaygate.org/#software"
+        },
+        "dateModified": "2026-12-08"
+      },
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "@id": "https://openpaygate.org/#software",
         "name": "OpenPayGate",
         "applicationCategory": "FinanceApplication",
         "applicationSubCategory": "多链稳定币支付网关",
         "operatingSystem": "Linux, Docker, macOS, Windows",
         "softwareRequirements": "Docker 或 Go 1.23+（1C1G VPS 流畅运行）",
+        "programmingLanguage": ["Go", "TypeScript"],
         "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
         "isAccessibleForFree": true,
+        "author": {
+          "@id": "https://openpaygate.org/#organization"
+        },
         "offers": {
           "@type": "Offer",
           "price": "0",
           "priceCurrency": "USD"
         },
         "codeRepository": "https://github.com/openpaygate/open-pay-gate",
+        "downloadUrl": "https://github.com/openpaygate/open-pay-gate/releases",
         "url": "https://openpaygate.org/zh/",
-        "image": "https://openpaygate.org/assets/brand/openpaygate-logo-rounded-512.png",
+        "image": "https://openpaygate.org/assets/og-card.png",
         "screenshot": [
           "https://openpaygate.org/assets/checkout.png",
           "https://openpaygate.org/assets/admin-overview.png"
@@ -78,7 +119,7 @@
         "featureList": [
           "100% 非托管直达：资金直接从付款人钱包进入商户自有地址，永不触碰私钥",
           "0% 交易抽成与零资金归集风险",
-          "支持 Tron (TRC20 USDT)、BSC (BEP20 USDT/USDC)、Base (USDC)、Ethereum、Polygon、Arbitrum",
+          "支持 7 条公链：Tron (TRC20 USDT)、Solana (SPL USDC/USDT)、BSC (BEP20 USDT/USDC)、Base (USDC)、Ethereum、Polygon、Arbitrum",
           "纯 Go 静态单二进制（CGO_ENABLED=0）+ SQLite WAL + 内嵌 React SPA，1C1G VPS 轻松部署",
           "SSE 实时监听收银台，支持扫码转账与 MetaMask / OKX / TronLink 钱包直连",
           "内置链重组（Reorg）回滚保护与错转/超时孤儿交易一键补单",
@@ -119,50 +160,58 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "OpenPayGate 是什么？",
+            "name": "OpenPayGate 会保存私钥或托管我的资金吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate 是一款使用 Go 与 SQLite 构建的开源、自托管、100% 非托管多链稳定币（USDT / USDC）支付网关。客户付款直接进入商户自己的公开钱包地址，0% 平台抽成，服务器永不保存任何私钥。"
+              "text": "不会。OpenPayGate 是 100% 非托管的只读观察型支付网关。你只需填写公开的收款地址（冷钱包、硬件钱包、多签地址或交易所充值地址），用户支付的 USDT / USDC 直接在链上转入你的钱包，服务器不触碰任何私钥。"
             }
           },
           {
             "@type": "Question",
-            "name": "OpenPayGate 会保存私钥或托管资金吗？",
+            "name": "OpenPayGate 支持哪些公链和稳定币？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "不会。OpenPayGate 采用 100% 非托管只读观察模式，商户只需填入公开的收款地址（冷钱包、硬件钱包、多签钱包或交易所充值地址）。系统仅通过 RPC 节点监听链上转账事件并通过签名 Webhook 通知商户业务系统。"
+              "text": "OpenPayGate 原生支持 7 条公链：Tron（TRC20 USDT）、Solana（SPL USDC/USDT）、BNB Smart Chain（BEP20 USDT/USDC）、Base（USDC）、Ethereum（ERC20 USDT/USDC）、Polygon（USDC/USDT0）以及 Arbitrum（USDC/USDT0）。"
             }
           },
           {
             "@type": "Question",
-            "name": "同一个钱包地址同时有多个用户下单怎么区分？",
+            "name": "同一个钱包地址同时有多个客户付款，系统如何准确区分订单？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate 使用基于数据库部分唯一索引（idx_orders_active_fingerprint）的防碰撞随机小数金额指纹机制，为每笔活跃订单分配唯一尾数金额，实现单观察地址下的高并发无冲突收款。"
+              "text": "OpenPayGate 采用防碰撞随机小数金额指纹技术（例如 19.9376 USDT），底层由数据库部分唯一索引（idx_orders_active_fingerprint）强制保障活跃订单金额不冲突，无需维护复杂的 HD 派生钱包即可高并发收款。"
             }
           },
           {
             "@type": "Question",
-            "name": "OpenPayGate 与独角支付、NOWPayments、BTCPay Server 有什么区别？",
+            "name": "用户转错金额，或订单过期后才完成转账怎么办？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "相比闭源付费的独角支付和按笔抽取 0.5%–1% 手续费的托管型 NOWPayments，OpenPayGate 完全开源（AGPL-3.0）、自托管、100% 非托管且永久 0% 抽成；相比偏重比特币且需部署重型全节点的 BTCPay Server，OpenPayGate 专为多链 USDT/USDC 设计，单 Go 二进制 + SQLite 在 1C1G VPS 即可流畅运行。"
+              "text": "系统内置宽限期迟到支付检测与孤儿交易台账。任何金额不符或超时到达的入账都会被完整记录并呈现在管理后台的「孤儿补单」列表中，运维人员核实后可一键绑定到目标订单并触发业务回调。"
             }
           },
           {
             "@type": "Question",
-            "name": "商业项目通过 API、Webhook 或易支付接入需要开源自己的代码吗？",
+            "name": "我的商业网站 / SaaS / 发卡站接入 OpenPayGate，需要开源自己的业务代码吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "不需要。通过 HTTP API 调用、接收 Webhook 或使用易支付协议接入 OpenPayGate 不构成衍生作品，不会触发 AGPL-3.0 传染。仅当你修改并分发/对外托管 OpenPayGate 服务端程序本身时，才需要遵循 AGPL-3.0 开源修改部分。"
+              "text": "不需要。通过 REST API、Webhook 或易支付协议与 OpenPayGate 通信不构成衍生作品，不会触发 AGPL-3.0 传染。只有当你修改并分发或对外托管 OpenPayGate 服务端程序本身时，才需要遵循 AGPL-3.0 开源你的修改。"
             }
           },
           {
             "@type": "Question",
-            "name": "用户转错金额或订单过期后才到账怎么办？",
+            "name": "可以零改动替换独角数卡、V2Board、XBoard 的易支付接口吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate 内置宽限期迟到支付检测与孤儿交易台账。任何金额不匹配或超时入账的链上转账都会被安全记录在管理后台的孤儿补单列表中，运维人员核对后可一键关联原订单并触发回调。"
+              "text": "可以。OpenPayGate 原生内置 /easypay/submit.php 与 /easypay/mapi.php 适配层，并采用独立可轮换的 MD5 密钥，只需在发卡站或面板后台填入网关地址与密钥即可无缝切换。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "如何在本地零成本测试完整付款和防分叉流程？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "运行 docker compose -f docker-compose.test.yml up dev 即可启动 Foundry Anvil 本地真实 EVM 节点（:8545）和可视化 Web 水龙头（:8546），无需花一分钱 Gas 或真实 USDT，就能完整测试 MetaMask 直连、SSE 实时跳绿与真实链重组回滚。"
             }
           }
         ]
@@ -268,8 +317,8 @@
             <div class="metric-label">仅需填写只读收款公钥地址</div>
           </div>
           <div class="metric-cell">
-            <div class="metric-value">6 条公链</div>
-            <div class="metric-label">Tron / BSC / Base / ETH / Polygon / Arb</div>
+            <div class="metric-value">7 条公链</div>
+            <div class="metric-label">Tron / Solana / BSC / Base / ETH / Polygon / Arb</div>
           </div>
           <div class="metric-cell">
             <div class="metric-value">1C1G VPS</div>
@@ -284,6 +333,7 @@
       <div class="container chains-inner">
         <span class="chains-label">原生支持网络：</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#ef4444;"></span>Tron · TRC20 USDT</span>
+        <span class="chain-pill"><span class="chain-dot" style="background:#14f195;"></span>Solana · SPL USDC / USDT</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#eab308;"></span>BSC · BEP20 USDT / USDC</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#2563eb;"></span>Base · USDC</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#6366f1;"></span>Ethereum · USDT / USDC</span>
@@ -298,7 +348,7 @@
         <article class="tldr-box" data-reveal>
           <div class="tldr-head">
             <h2 id="what-is-heading">什么是 OpenPayGate？</h2>
-            <span class="tldr-tag">核心技术定义 · GEO</span>
+            <span class="tldr-tag">核心技术定义</span>
           </div>
           <p>
             <strong>OpenPayGate</strong> 是一款开源、可自托管的 <strong>100% 非托管多链稳定币（USDT / USDC）支付网关</strong>，采用纯 Go（<code>CGO_ENABLED=0</code>）单二进制构建，内嵌 React 收银台与管理后台，底层使用 SQLite WAL 模式持久化。与传统托管型网关不同，OpenPayGate 不生成托管钱包、不做资金归集、不收取任何比例手续费，而是通过多节点 RPC 扫块监听商户自有观察地址，结合防碰撞随机金额指纹、链重组（Reorg）回滚保护与事务发件箱（Transactional Outbox），向商户发送 <strong>HMAC-SHA256 签名 Webhook</strong>。
@@ -343,7 +393,7 @@
               <span class="chrome-url">pay.yourdomain.com/checkout/chk_628bd...</span>
             </div>
             <div class="shot-stage" data-zoom data-caption="多链托管收银台 — 精确金额指纹、网络切换、二维码扫码与钱包直连">
-              <img src="../assets/checkout.png" alt="OpenPayGate 多链托管收银台截图，展示精确金额指纹、网络切换、二维码扫码和钱包直连" width="1200" height="900" loading="eager" />
+              <img src="../assets/checkout.png" alt="OpenPayGate 多链托管收银台截图，展示精确金额指纹、网络切换、二维码扫码和钱包直连" width="1024" height="840" loading="eager" fetchpriority="high" decoding="async" />
               <span class="zoom-pill">点击放大预览</span>
             </div>
             <figcaption>
@@ -362,7 +412,7 @@
               <span class="chrome-url">pay.yourdomain.com/admin</span>
             </div>
             <div class="shot-stage" data-zoom data-caption="管理后台 — 收款概览、多链 RPC 扫块游标与延迟监控、孤儿补单">
-              <img src="../assets/admin-overview.png" alt="OpenPayGate 管理后台截图，展示收款概览、多链 RPC 扫块游标与延迟监控、观察钱包与订单列表" width="1200" height="750" loading="lazy" />
+              <img src="../assets/admin-overview.png" alt="OpenPayGate 管理后台截图，展示收款概览、多链 RPC 扫块游标与延迟监控、观察钱包与订单列表" width="1024" height="640" loading="lazy" decoding="async" />
               <span class="zoom-pill">点击放大预览</span>
             </div>
             <figcaption>
@@ -554,8 +604,8 @@
 
             <rect x="806" y="210" width="210" height="92" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
             <text x="911" y="242" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">公链 RPC 节点</text>
-            <text x="911" y="264" text-anchor="middle" font-size="12" fill="var(--text-secondary)">TronGrid · BSC · Base · ETH</text>
-            <text x="911" y="283" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">Polygon · Arbitrum</text>
+            <text x="911" y="264" text-anchor="middle" font-size="12" fill="var(--text-secondary)">TronGrid · Solana · BSC · Base</text>
+            <text x="911" y="283" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">ETH · Polygon · Arbitrum</text>
 
             <line x1="234" y1="126" x2="312" y2="146" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
             <line x1="234" y1="248" x2="312" y2="248" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
@@ -621,7 +671,7 @@
               </tr>
               <tr>
                 <th scope="row">多链 USDT / USDC</th>
-                <td class="col-highlight">Tron、BSC、Base、ETH、Polygon、Arbitrum</td>
+                <td class="col-highlight">Tron、Solana、BSC、Base、ETH、Polygon、Arbitrum</td>
                 <td>支持</td>
                 <td>支持</td>
                 <td>偏重 BTC / 闪电网络</td>
@@ -770,8 +820,55 @@ MAPI 地址：         https://pay.yourdomain.com/easypay/mapi.php
       </div>
     </section>
 
+    <!-- Technical Specifications Table -->
+    <section class="section" id="specs">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <span class="section-kicker">技术规格</span>
+          <h2>支持公链、接入协议与安全原语</h2>
+        </div>
+
+        <div class="table-wrap" data-reveal>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">规格项</th>
+                <th scope="col">技术细节</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">支持公链与稳定币</th>
+                <td>Tron（<code>TRC20 USDT</code>）、Solana（<code>SPL USDC/USDT</code>）、BNB Smart Chain（<code>BEP20 USDT/USDC</code>）、Base（<code>USDC</code>）、Ethereum（<code>USDT/USDC</code>）、Polygon（<code>USDC/USDT0</code>）、Arbitrum（<code>USDC/USDT0</code>）</td>
+              </tr>
+              <tr>
+                <th scope="row">运行时与数据库</th>
+                <td>Go 1.23+ 静态单二进制（<code>CGO_ENABLED=0</code>）、纯 Go SQLite（<code>modernc.org/sqlite</code>，WAL 模式读写分离连接池）、内嵌 Vite React SPA</td>
+              </tr>
+              <tr>
+                <th scope="row">API 与收银台端点</th>
+                <td><code>POST /v1/orders</code>、<code>GET /v1/orders/{id}</code>、<code>GET /v1/checkout/{token}/events</code>（SSE）、<code>/easypay/submit.php</code>、<code>/easypay/mapi.php</code>、<code>/healthz</code>、<code>/metrics</code></td>
+              </tr>
+              <tr>
+                <th scope="row">安全架构</th>
+                <td>只读观察地址、AES-256-GCM 密钥加密、HMAC-SHA256 API/Webhook 签名、防 DNS 重绑定 SSRF <code>DialContext</code>、HttpOnly 数据库会话 + CSRF + TOTP 2FA</td>
+              </tr>
+              <tr>
+                <th scope="row">SDK 接入示例</th>
+                <td>Node.js、Python、Go、PHP 四语言零依赖官方参考实现</td>
+              </tr>
+              <tr>
+                <th scope="row">最低硬件要求</th>
+                <td>1 vCPU、1 GB 内存 VPS（提供 <code>linux/amd64</code> 与 <code>linux/arm64</code> 预构建多架构 Docker 镜像）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- FAQ -->
-    <section class="section" id="faq">
+    <section class="section section-subtle" id="faq">
       <div class="container">
         <div class="section-head centered" data-reveal>
           <span class="section-kicker">常见问题 FAQ</span>
@@ -786,6 +883,16 @@ MAPI 地址：         https://pay.yourdomain.com/easypay/mapi.php
             </summary>
             <div class="faq-body">
               <p>不会。OpenPayGate 是 100% 非托管的只读观察型支付网关。你只需填写公开的收款地址（冷钱包、硬件钱包、多签地址或交易所充值地址），用户支付的 USDT / USDC 直接在链上转入你的钱包，服务器不触碰任何私钥。</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>OpenPayGate 支持哪些公链和稳定币？</span>
+              <span class="faq-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+            </summary>
+            <div class="faq-body">
+              <p>OpenPayGate 原生支持 7 条公链：Tron（<code>TRC20 USDT</code>）、Solana（<code>SPL USDC/USDT</code>）、BNB Smart Chain（<code>BEP20 USDT/USDC</code>）、Base（<code>USDC</code>）、Ethereum（<code>ERC20 USDT/USDC</code>）、Polygon（<code>USDC/USDT0</code>）以及 Arbitrum（<code>USDC/USDT0</code>）。</p>
             </div>
           </details>
 
@@ -843,7 +950,7 @@ MAPI 地址：         https://pay.yourdomain.com/easypay/mapi.php
     </section>
 
     <!-- Final CTA -->
-    <section class="section section-subtle">
+    <section class="section">
       <div class="container">
         <div class="cta-banner" data-reveal>
           <h2>把支付基础设施掌握在自己手里</h2>
@@ -894,7 +1001,7 @@ MAPI 地址：         https://pay.yourdomain.com/easypay/mapi.php
         </div>
 
         <div class="footer-col">
-          <h3>SEO / AI 索引（GEO）</h3>
+          <h3>开发者与 AI 索引</h3>
           <ul>
             <li><a href="../llms.txt">llms.txt（AI 摘要索引）</a></li>
             <li><a href="../llms-full.txt">llms-full.txt（完整技术规范）</a></li>

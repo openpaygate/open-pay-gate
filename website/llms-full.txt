@@ -13,6 +13,7 @@
 1. **100% Non-Custodial Watch-Only Architecture**: Merchants configure only public receiving addresses (cold wallets, hardware wallets, multisigs, or exchange deposit addresses). OpenPayGate never generates custodial wallets, never holds private keys, and never pools funds.
 2. **Supported Blockchains & Stablecoins**:
    - Tron (`TRC20 USDT`)
+   - Solana (`SPL USDC`, `SPL USDT`)
    - BNB Smart Chain (`BEP20 USDT`, `BEP20 USDC`)
    - Base (`USDC`)
    - Ethereum (`ERC20 USDT`, `ERC20 USDC`)
@@ -30,7 +31,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | Custody Model | 100% Non-custodial | Non-custodial | Custodial | Non-custodial |
 | Transaction Fee | 0% | 0% (Paid SaaS / $300+/mo self-host) | 0.5% - 1% | 0% |
-| Multi-Chain USDT/USDC | Tron, BSC, Base, ETH, Polygon, Arbitrum | Yes | Yes | BTC/LN focused |
+| Multi-Chain USDT/USDC | Tron, Solana, BSC, Base, ETH, Polygon, Arbitrum | Yes | Yes | BTC/LN focused |
 | Hosting Footprint | Single Go binary + SQLite (1C1G VPS) | Closed SaaS / Paid license | SaaS only | Heavy full-node stack |
 | Reorg & Orphan Guard | Built-in Reorg rollback + 1-click orphan bind | Partial | Managed | Built-in (BTC) |
 | EasyPay Support | Built-in (`/easypay/submit.php` & `mapi.php`) | Yes | No | No |

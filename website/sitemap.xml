@@ -5,8 +5,6 @@
   <url>
     <loc>https://openpaygate.org/</loc>
     <lastmod>2026-12-08</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.org/" />
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.org/zh/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.org/" />
@@ -14,22 +12,8 @@
   <url>
     <loc>https://openpaygate.org/zh/</loc>
     <lastmod>2026-12-08</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.org/" />
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.org/zh/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.org/" />
-  </url>
-  <url>
-    <loc>https://openpaygate.org/llms.txt</loc>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://openpaygate.org/llms-full.txt</loc>
-    <lastmod>2026-12-08</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
   </url>
 </urlset>

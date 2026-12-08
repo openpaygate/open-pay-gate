@@ -60,12 +60,26 @@ func TestHTTPAPI_FullIntegration(t *testing.T) {
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 
-	// 1. Healthz & Metrics
+	// 1. Healthz, Metrics & Robots anti-indexing guard
 	resp, err := http.Get(ts.URL + "/healthz")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 /healthz, got %v %v", resp, err)
 	}
+	if got := resp.Header.Get("X-Robots-Tag"); !strings.Contains(got, "noindex") {
+		t.Fatalf("expected X-Robots-Tag noindex header, got %q", got)
+	}
 	resp.Body.Close()
+
+	robotsResp, err := http.Get(ts.URL + "/robots.txt")
+	if err != nil || robotsResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /robots.txt, got %v %v", robotsResp, err)
+	}
+	var robotsBuf bytes.Buffer
+	_, _ = robotsBuf.ReadFrom(robotsResp.Body)
+	robotsResp.Body.Close()
+	if !strings.Contains(robotsBuf.String(), "Disallow: /") {
+		t.Fatalf("expected Disallow: / in /robots.txt, got %q", robotsBuf.String())
+	}
 
 	resp, err = http.Get(ts.URL + "/metrics")
 	if err != nil || resp.StatusCode != http.StatusOK {

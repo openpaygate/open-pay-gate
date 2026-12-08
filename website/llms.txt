@@ -11,6 +11,7 @@
 
 ## Supported Chains & Assets
 - Tron: TRC20 USDT
+- Solana: SPL USDC, USDT
 - BNB Smart Chain (BSC): BEP20 USDT, USDC
 - Base: USDC
 - Ethereum: ERC20 USDT, USDC

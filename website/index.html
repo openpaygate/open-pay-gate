@@ -3,9 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenPayGate — Open-Source Non-Custodial Multi-Chain USDT &amp; USDC Payment Gateway (0% Fees)</title>
-  <meta name="description" content="OpenPayGate is an open-source, self-hosted, 100% non-custodial multi-chain stablecoin (USDT &amp; USDC) payment gateway. 0% transaction fees, zero private keys stored, single Go binary + SQLite, 1-command Docker deployment across Tron, BSC, Base, Ethereum, Polygon, and Arbitrum." />
-  <meta name="keywords" content="OpenPayGate, open source USDT payment gateway, self-hosted USDC checkout, non-custodial crypto payment gateway, 0% fee stablecoin gateway, TRC20 USDT payment, Base USDC gateway, EasyPay USDT, BTCPay alternative for USDT, NOWPayments open source alternative" />
+  <title>OpenPayGate — 0% Fee Non-Custodial USDT/USDC Payment Gateway</title>
+  <meta name="description" content="OpenPayGate is an open-source, self-hosted, 100% non-custodial multi-chain stablecoin (USDT &amp; USDC) payment gateway. 0% transaction fees, zero private keys stored, single Go binary + SQLite, 1-command Docker deployment across Tron, Solana, BSC, Base, Ethereum, Polygon, and Arbitrum." />
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
   <meta name="author" content="OpenPayGate" />
   <meta name="theme-color" content="#4F46E5" />
@@ -14,6 +13,7 @@
   <link rel="alternate" hreflang="en" href="https://openpaygate.org/" />
   <link rel="alternate" hreflang="zh-CN" href="https://openpaygate.org/zh/" />
   <link rel="alternate" hreflang="x-default" href="https://openpaygate.org/" />
+  <link rel="alternate" type="text/plain" title="LLMs Index" href="https://openpaygate.org/llms.txt" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="icon" type="image/x-icon" href="./favicon.ico" />
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
@@ -27,49 +27,90 @@
   <meta property="og:site_name" content="OpenPayGate" />
   <meta property="og:locale" content="en_US" />
   <meta property="og:locale:alternate" content="zh_CN" />
-  <meta property="og:title" content="OpenPayGate — 100% Non-Custodial Multi-Chain USDT/USDC Payment Gateway" />
-  <meta property="og:description" content="Accept USDT and USDC directly into your own wallets with 0% fees, zero stored private keys, Reorg protection, and 1-command Docker deployment." />
+  <meta property="og:title" content="OpenPayGate — 0% Fee Non-Custodial Multi-Chain USDT/USDC Payment Gateway" />
+  <meta property="og:description" content="Accept USDT and USDC directly into your own wallets with 0% fees, zero stored private keys, Reorg protection, and 1-command Docker deployment across 7 blockchains." />
   <meta property="og:url" content="https://openpaygate.org/" />
-  <meta property="og:image" content="https://openpaygate.org/assets/checkout.png" />
-  <meta property="og:image:alt" content="OpenPayGate Hosted Multi-Chain Stablecoin Checkout UI" />
+  <meta property="og:image" content="https://openpaygate.org/assets/og-card.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="OpenPayGate — Open-Source 0% Fee Non-Custodial Multi-Chain USDT &amp; USDC Payment Gateway" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="OpenPayGate — Open-Source Non-Custodial USDT/USDC Payment Gateway" />
-  <meta name="twitter:description" content="0% fees · Zero private keys · Single Go binary + SQLite · Tron, BSC, Base, Ethereum, Polygon &amp; Arbitrum." />
-  <meta name="twitter:image" content="https://openpaygate.org/assets/checkout.png" />
+  <meta name="twitter:title" content="OpenPayGate — 0% Fee Non-Custodial USDT/USDC Payment Gateway" />
+  <meta name="twitter:description" content="0% fees · Zero private keys · Single Go binary + SQLite · Tron, Solana, BSC, Base, Ethereum, Polygon &amp; Arbitrum." />
+  <meta name="twitter:image" content="https://openpaygate.org/assets/og-card.png" />
+  <meta name="twitter:image:alt" content="OpenPayGate — Open-Source 0% Fee Non-Custodial Multi-Chain USDT &amp; USDC Payment Gateway" />
 
-  <!-- Structured Data (JSON-LD for Google Rich Results & Generative AI Engines) -->
+  <!-- Structured Data (JSON-LD) -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@graph": [
       {
+        "@type": "Organization",
+        "@id": "https://openpaygate.org/#organization",
+        "name": "OpenPayGate",
+        "url": "https://openpaygate.org/",
+        "logo": {
+          "@type": "ImageObject",
+          "url": "https://openpaygate.org/assets/brand/openpaygate-logo-rounded-512.png",
+          "width": 512,
+          "height": 512
+        },
+        "sameAs": [
+          "https://github.com/openpaygate/open-pay-gate"
+        ]
+      },
+      {
         "@type": "WebSite",
         "@id": "https://openpaygate.org/#website",
         "name": "OpenPayGate",
         "url": "https://openpaygate.org/",
+        "publisher": {
+          "@id": "https://openpaygate.org/#organization"
+        },
         "inLanguage": ["en", "zh-CN"],
         "description": "Official website for OpenPayGate, an open-source, self-hosted, 100% non-custodial multi-chain USDT and USDC payment gateway."
       },
       {
-        "@type": "SoftwareApplication",
+        "@type": "WebPage",
+        "@id": "https://openpaygate.org/#webpage",
+        "url": "https://openpaygate.org/",
+        "name": "OpenPayGate — 0% Fee Non-Custodial USDT/USDC Payment Gateway",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@id": "https://openpaygate.org/#website"
+        },
+        "about": {
+          "@id": "https://openpaygate.org/#software"
+        },
+        "dateModified": "2026-12-08"
+      },
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
         "@id": "https://openpaygate.org/#software",
         "name": "OpenPayGate",
         "applicationCategory": "FinanceApplication",
         "applicationSubCategory": "Cryptocurrency Payment Gateway",
         "operatingSystem": "Linux, Docker, macOS, Windows",
         "softwareRequirements": "Docker or Go 1.23+ (runs smoothly on a 1C1G VPS)",
+        "programmingLanguage": ["Go", "TypeScript"],
         "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
         "isAccessibleForFree": true,
+        "author": {
+          "@id": "https://openpaygate.org/#organization"
+        },
         "offers": {
           "@type": "Offer",
           "price": "0",
           "priceCurrency": "USD"
         },
         "codeRepository": "https://github.com/openpaygate/open-pay-gate",
+        "downloadUrl": "https://github.com/openpaygate/open-pay-gate/releases",
         "url": "https://openpaygate.org/",
-        "image": "https://openpaygate.org/assets/brand/openpaygate-logo-rounded-512.png",
+        "image": "https://openpaygate.org/assets/og-card.png",
         "screenshot": [
           "https://openpaygate.org/assets/checkout.png",
           "https://openpaygate.org/assets/admin-overview.png"
@@ -78,7 +119,7 @@
         "featureList": [
           "100% non-custodial direct-to-merchant-wallet stablecoin transfers",
           "0% transaction fees and zero middleman fund pooling",
-          "Multi-chain USDT and USDC support: Tron (TRC20), BSC (BEP20), Base, Ethereum, Polygon, Arbitrum",
+          "Multi-chain USDT and USDC support: Tron (TRC20), Solana (SPL), BSC (BEP20), Base, Ethereum, Polygon, Arbitrum",
           "Pure-Go static single binary (CGO_ENABLED=0) with SQLite WAL and embedded React SPA",
           "Real-time SSE hosted checkout with QR code and direct MetaMask/OKX/TronLink wallet connect",
           "Built-in chain reorganization (Reorg) rollback guard and 1-click orphan transaction binding",
@@ -119,18 +160,10 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "What is OpenPayGate?",
+            "name": "Does OpenPayGate store private keys or custody my funds?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate is an open-source, self-hosted, 100% non-custodial multi-chain stablecoin (USDT and USDC) payment gateway built in Go and SQLite. Customer payments go directly from the payer's wallet to the merchant's own public wallet address with 0% platform commission and zero private keys stored on the server."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Does OpenPayGate store private keys or custody funds?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "No. OpenPayGate is 100% non-custodial and watch-only. Merchants only enter their public receiving addresses (such as cold wallets, hardware wallets, or exchange deposit addresses). OpenPayGate monitors on-chain transfer events via RPC nodes and notifies your backend via signed webhooks."
+              "text": "No. OpenPayGate is 100% non-custodial and watch-only. You only configure public receiving addresses (cold wallet, hardware wallet, multisig, or exchange deposit address). Customer stablecoins go directly on-chain to your wallet, and OpenPayGate only observes transfer events via RPC nodes."
             }
           },
           {
@@ -138,23 +171,23 @@
             "name": "Which blockchains and stablecoins does OpenPayGate support?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate supports Tron (TRC20 USDT), BNB Smart Chain (BEP20 USDT/USDC), Base (USDC), Ethereum (ERC20 USDT/USDC), Polygon (USDC/USDT0), and Arbitrum (USDC/USDT0)."
+              "text": "OpenPayGate supports 7 blockchains: Tron (TRC20 USDT), Solana (SPL USDC/USDT), BNB Smart Chain (BEP20 USDT/USDC), Base (USDC), Ethereum (ERC20 USDT/USDC), Polygon (USDC/USDT0), and Arbitrum (USDC/USDT0)."
             }
           },
           {
             "@type": "Question",
-            "name": "How does OpenPayGate distinguish concurrent orders on the same wallet address?",
+            "name": "How does OpenPayGate handle multiple customers paying the same wallet at once?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate uses collision-safe randomized decimal amount fingerprinting backed by a database Partial Unique Index (idx_orders_active_fingerprint), allowing multiple customers to pay the same watch-only wallet concurrently without address management overhead."
+              "text": "OpenPayGate allocates a collision-safe randomized decimal amount fingerprint for each active order (for example, 19.9376 USDT), enforced by a database Partial Unique Index (idx_orders_active_fingerprint). Every incoming transfer maps unambiguously to its order without requiring HD wallet key derivation."
             }
           },
           {
             "@type": "Question",
-            "name": "How is OpenPayGate different from NOWPayments, DujiaoPay, and BTCPay Server?",
+            "name": "What happens if a customer sends the wrong amount or pays after the order expires?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Unlike NOWPayments (custodial SaaS charging 0.5%-1% fees) and DujiaoPay (closed-source paid SaaS), OpenPayGate is AGPL-3.0 open-source, self-hosted, non-custodial, and charges 0% fees. Unlike BTCPay Server which focuses on Bitcoin/Lightning and requires heavy full nodes, OpenPayGate is purpose-built for multi-chain USDT/USDC and runs as a single Go binary with SQLite on a 1C1G VPS."
+              "text": "OpenPayGate includes a configurable grace-period detector and an Orphan Transaction Ledger. Unmatched or late transfers are automatically captured and flagged in the Admin Console so you can verify and bind them to the correct order in one click."
             }
           },
           {
@@ -162,23 +195,23 @@
             "name": "Does integrating OpenPayGate via REST API, Webhook, or EasyPay trigger AGPL-3.0?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Calling OpenPayGate over HTTP APIs, receiving Webhooks, or using the EasyPay compatibility layer from your proprietary SaaS, store, or bot does not require you to open-source your own application. AGPL-3.0 only applies if you modify and distribute or host the OpenPayGate server software itself."
+              "text": "No. Calling OpenPayGate over HTTP APIs, receiving Webhooks, or connecting via the EasyPay protocol from your proprietary SaaS, store, or bot does not require you to open-source your own application. AGPL-3.0 only applies if you modify and distribute or host the OpenPayGate server software itself."
             }
           },
           {
             "@type": "Question",
-            "name": "What happens if a customer sends the wrong amount or pays after expiration?",
+            "name": "Can I migrate from EasyPay / DujiaoPay (独角数卡, V2Board, XBoard) without rewriting code?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenPayGate includes a grace-period late payment detector and an unmatched/orphan transaction ledger. Any payment with an amount mismatch or late arrival is safely recorded in the Admin Console so operators can inspect and bind it to the right order in one click."
+              "text": "Yes. OpenPayGate ships with a native EasyPay compatibility layer (/easypay/submit.php and /easypay/mapi.php) with an isolated rotatable MD5 secret, enabling drop-in replacement for Dujiaoka, V2Board, XBoard, and other EasyPay-compatible stores."
             }
           },
           {
             "@type": "Question",
-            "name": "Can I test OpenPayGate locally without spending real cryptocurrency?",
+            "name": "How can I test OpenPayGate locally without spending real USDT or gas?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. Running 'docker compose -f docker-compose.test.yml up dev' starts a real local Foundry Anvil EVM node (:8545) with auto-injected MockERC20 contracts at real mainnet Base USDC and BSC USDT addresses, plus a visual Web Faucet (:8546) that lets you broadcast transfers, mine blocks, test MetaMask wallet connect, and simulate real blockchain reorgs."
+              "text": "Run 'docker compose -f docker-compose.test.yml up dev'. It launches a real local Foundry Anvil EVM node (:8545) with MockERC20 contracts injected at real Base USDC and BSC USDT mainnet addresses, plus a visual Web Faucet (:8546) where you can broadcast transfers, mine blocks, test MetaMask connect, and simulate real blockchain reorgs."
             }
           }
         ]
@@ -284,8 +317,8 @@
             <div class="metric-label">Watch-only public addresses only</div>
           </div>
           <div class="metric-cell">
-            <div class="metric-value">6 Chains</div>
-            <div class="metric-label">Tron, BSC, Base, ETH, Polygon, Arb</div>
+            <div class="metric-value">7 Chains</div>
+            <div class="metric-label">Tron, Solana, BSC, Base, ETH, Polygon, Arb</div>
           </div>
           <div class="metric-cell">
             <div class="metric-value">1C1G VPS</div>
@@ -300,6 +333,7 @@
       <div class="container chains-inner">
         <span class="chains-label">Supported Networks:</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#ef4444;"></span>Tron · TRC20 USDT</span>
+        <span class="chain-pill"><span class="chain-dot" style="background:#14f195;"></span>Solana · SPL USDC / USDT</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#eab308;"></span>BSC · BEP20 USDT / USDC</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#2563eb;"></span>Base · USDC</span>
         <span class="chain-pill"><span class="chain-dot" style="background:#6366f1;"></span>Ethereum · USDT / USDC</span>
@@ -314,7 +348,7 @@
         <article class="tldr-box" data-reveal>
           <div class="tldr-head">
             <h2 id="what-is-heading">What is OpenPayGate?</h2>
-            <span class="tldr-tag">Technical Summary · GEO</span>
+            <span class="tldr-tag">Technical Summary</span>
           </div>
           <p>
             <strong>OpenPayGate</strong> is an open-source, self-hosted, <strong>100% non-custodial multi-chain stablecoin payment gateway</strong> written in Go (<code>CGO_ENABLED=0</code>) with an embedded React SPA and SQLite WAL persistence. Unlike custodial gateways that pool merchant funds and charge 0.5%–1% commissions, OpenPayGate monitors public watch-only wallet addresses via multi-node RPC scanners, matches incoming <strong>USDT and USDC</strong> transfers using collision-safe decimal amount fingerprinting, protects against chain reorganizations (Reorgs), and delivers verified <strong>HMAC-SHA256 webhooks</strong> via a Transactional Outbox.
@@ -359,7 +393,7 @@
               <span class="chrome-url">pay.yourdomain.com/checkout/chk_628bd...</span>
             </div>
             <div class="shot-stage" data-zoom data-caption="Hosted Multi-Chain Checkout — QR Code, Network Switcher, Wallet Connect & Real-Time SSE">
-              <img src="./assets/checkout.png" alt="OpenPayGate hosted multi-chain USDT and USDC checkout interface showing QR code, wallet connect, network selector, and real-time SSE status" width="1200" height="900" loading="eager" />
+              <img src="./assets/checkout.png" alt="OpenPayGate hosted multi-chain USDT and USDC checkout interface showing QR code, wallet connect, network selector, and real-time SSE status" width="1024" height="840" loading="eager" fetchpriority="high" decoding="async" />
               <span class="zoom-pill">Click to inspect</span>
             </div>
             <figcaption>
@@ -378,7 +412,7 @@
               <span class="chrome-url">pay.yourdomain.com/admin</span>
             </div>
             <div class="shot-stage" data-zoom data-caption="Admin Console — Revenue Overview, Live Multi-Chain RPC Scanner Lag & Orphan Ledger">
-              <img src="./assets/admin-overview.png" alt="OpenPayGate admin console displaying revenue overview, live multi-chain RPC scanner lag, watch-only wallets, and order table" width="1200" height="750" loading="lazy" />
+              <img src="./assets/admin-overview.png" alt="OpenPayGate admin console displaying revenue overview, live multi-chain RPC scanner lag, watch-only wallets, and order table" width="1024" height="640" loading="lazy" decoding="async" />
               <span class="zoom-pill">Click to inspect</span>
             </div>
             <figcaption>
@@ -570,8 +604,8 @@
 
             <rect x="806" y="210" width="210" height="92" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
             <text x="911" y="242" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">Blockchain RPC Nodes</text>
-            <text x="911" y="264" text-anchor="middle" font-size="12" fill="var(--text-secondary)">TronGrid · BSC · Base · ETH</text>
-            <text x="911" y="283" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">Polygon · Arbitrum (Chunked Logs)</text>
+            <text x="911" y="264" text-anchor="middle" font-size="12" fill="var(--text-secondary)">TronGrid · Solana · BSC · Base</text>
+            <text x="911" y="283" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">ETH · Polygon · Arbitrum</text>
 
             <line x1="234" y1="126" x2="312" y2="146" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
             <line x1="234" y1="248" x2="312" y2="248" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
@@ -637,7 +671,7 @@
               </tr>
               <tr>
                 <th scope="row">Multi-Chain USDT / USDC</th>
-                <td class="col-highlight">Tron, BSC, Base, ETH, Polygon, Arbitrum</td>
+                <td class="col-highlight">Tron, Solana, BSC, Base, ETH, Polygon, Arbitrum</td>
                 <td>Yes</td>
                 <td>Yes</td>
                 <td>BTC &amp; Lightning focused</td>
@@ -808,7 +842,7 @@ Merchant KEY: &lt;isolated_easypay_secret_from_admin&gt;
             <tbody>
               <tr>
                 <th scope="row">Supported Chains &amp; Assets</th>
-                <td>Tron (<code>TRC20 USDT</code>), BNB Smart Chain (<code>BEP20 USDT/USDC</code>), Base (<code>USDC</code>), Ethereum (<code>USDT/USDC</code>), Polygon (<code>USDC/USDT0</code>), Arbitrum (<code>USDC/USDT0</code>)</td>
+                <td>Tron (<code>TRC20 USDT</code>), Solana (<code>SPL USDC/USDT</code>), BNB Smart Chain (<code>BEP20 USDT/USDC</code>), Base (<code>USDC</code>), Ethereum (<code>USDT/USDC</code>), Polygon (<code>USDC/USDT0</code>), Arbitrum (<code>USDC/USDT0</code>)</td>
               </tr>
               <tr>
                 <th scope="row">Runtime &amp; Database</th>
@@ -852,6 +886,16 @@ Merchant KEY: &lt;isolated_easypay_secret_from_admin&gt;
             </summary>
             <div class="faq-body">
               <p>No. OpenPayGate is 100% non-custodial and watch-only. You only configure public receiving addresses (cold wallet, hardware wallet, multisig, or exchange deposit address). Customer stablecoins go directly on-chain to your wallet, and OpenPayGate only observes transfer events via RPC nodes.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Which blockchains and stablecoins does OpenPayGate support?</span>
+              <span class="faq-chevron" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+            </summary>
+            <div class="faq-body">
+              <p>OpenPayGate supports 7 blockchains: Tron (<code>TRC20 USDT</code>), Solana (<code>SPL USDC/USDT</code>), BNB Smart Chain (<code>BEP20 USDT/USDC</code>), Base (<code>USDC</code>), Ethereum (<code>ERC20 USDT/USDC</code>), Polygon (<code>USDC/USDT0</code>), and Arbitrum (<code>USDC/USDT0</code>).</p>
             </div>
           </details>
 
@@ -960,7 +1004,7 @@ Merchant KEY: &lt;isolated_easypay_secret_from_admin&gt;
         </div>
 
         <div class="footer-col">
-          <h3>AI &amp; Crawlers (GEO)</h3>
+          <h3>Machine-Readable</h3>
           <ul>
             <li><a href="./llms.txt">llms.txt (Concise Index)</a></li>
             <li><a href="./llms-full.txt">llms-full.txt (Full Spec)</a></li>

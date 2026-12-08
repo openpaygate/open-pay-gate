@@ -2,7 +2,7 @@
 User-agent: *
 Allow: /
 
-# Explicitly welcome AI search and citation crawlers (GEO)
+# Explicitly welcome AI search and citation crawlers
 User-agent: GPTBot
 Allow: /
 
@@ -22,6 +22,15 @@ User-agent: anthropic-ai
 Allow: /
 
 User-agent: Google-Extended
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+User-agent: Meta-ExternalAgent
+Allow: /
+
+User-agent: DuckAssistBot
 Allow: /
 
 Sitemap: https://openpaygate.org/sitemap.xml

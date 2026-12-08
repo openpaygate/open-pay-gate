@@ -1,19 +1,30 @@
 # OpenPayGate
-> Open-source, self-hosted, 100% non-custodial multi-chain USDT/USDC payment gateway with 0% fees and 1-command Docker deployment.
 
-## Core Capabilities
-- 100% Non-custodial: Payments go directly to merchant wallets. No private keys stored, no fund pooling, 0% commission.
-- Supported Chains: Tron (TRC20 USDT), BSC (BEP20 USDT/USDC), Base (USDC), Ethereum (USDT/USDC), Polygon (USDC/USDT0), and Arbitrum (USDC/USDT0).
-- Single Binary & Lightweight: Pure-Go static binary (CGO_ENABLED=0) with embedded Vite SPA and SQLite WAL mode; runs smoothly on a 1C1G VPS.
-- Production Reliability: Transactional Outbox webhooks with exponential backoff, chunked eth_getLogs scanning, Reorg rollback guard, grace-period late payment alerts, and unmatched/orphan transaction manual binding.
-- Local Sandbox Included: Foundry Anvil real local EVM chain (`:8545`) with auto-injected MockERC20 at mainnet Base USDC / BSC USDT addresses + visual Web Faucet & Reorg simulator (`:8546`) for zero-cost MetaMask & end-to-end testing.
-- Developer & Ecosystem Friendly: Stripe-like HMAC REST API, SSE real-time hosted checkout, EasyPay compatibility (/easypay/submit.php & mapi.php), and zero-dependency Node.js/Python/Go/PHP SDK examples.
+> Open-source, self-hosted, 100% non-custodial multi-chain stablecoin (USDT / USDC) payment gateway with 0% transaction fees, zero stored private keys, and 1-command Docker deployment.
 
-## Quick Links
-- Repository: https://github.com/openpaygate/openpaygate
-- API & Webhook Docs: /docs/API.md
-- EasyPay Integration Guide: /docs/EASYPAY.md
-- Production Deployment Guide: /docs/DEPLOYMENT.md
-- Architecture Spec: /docs/architecture/OpenPayGate_项目立项与技术开发架构文档_v1.1.md
-- SDK Examples: /examples/nodejs, /examples/python, /examples/go, /examples/php
-- License: AGPL-3.0 (integrating via HTTP API/Webhook does not trigger AGPL copyleft on merchant applications)
+## Overview
+- **Category**: Open-Source Cryptocurrency / Stablecoin Payment Gateway
+- **Custody Model**: 100% non-custodial (watch-only public addresses; funds move directly from payer wallet to merchant wallet)
+- **Fees**: 0% platform / transaction fees
+- **License**: AGPL-3.0 (integrating via HTTP API, Webhook, or EasyPay does not trigger AGPL copyleft on merchant applications)
+- **Runtime**: Single pure-Go static binary (`CGO_ENABLED=0`) + SQLite WAL + embedded Vite React SPA (runs smoothly on a 1C1G VPS)
+
+## Supported Chains & Assets
+- Tron: TRC20 USDT
+- Solana: SPL USDC, USDT
+- BNB Smart Chain (BSC): BEP20 USDT, USDC
+- Base: USDC
+- Ethereum: ERC20 USDT, USDC
+- Polygon: USDC, USDT0
+- Arbitrum: USDC, USDT0
+
+## Key Pages & Documentation
+- [Official Website (English)](https://openpaygate.org/)
+- [Official Website (简体中文)](https://openpaygate.org/zh/)
+- [Full Technical Specification for LLMs](https://openpaygate.org/llms-full.txt)
+- [GitHub Repository](https://github.com/openpaygate/open-pay-gate)
+- [REST API & Webhook Reference](https://github.com/openpaygate/open-pay-gate/blob/main/docs/API.md)
+- [Production Deployment Guide (EN)](https://github.com/openpaygate/open-pay-gate/blob/main/docs/DEPLOYMENT.md)
+- [Production Deployment Guide (ZH)](https://github.com/openpaygate/open-pay-gate/blob/main/docs/DEPLOYMENT_ZH.md)
+- [EasyPay Integration Guide](https://github.com/openpaygate/open-pay-gate/blob/main/docs/EASYPAY.md)
+- [Zero-Dependency SDK Examples](https://github.com/openpaygate/open-pay-gate/tree/main/examples)
