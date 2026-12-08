@@ -28,4 +28,6 @@ jobs:
           publish_dir: ./website
           enable_jekyll: false
           force_orphan: true
+          user_name: "github-actions[bot]"
+          user_email: "41898282+github-actions[bot]@users.noreply.github.com"
           commit_message: "chore: deploy website from ${{ github.sha }}"
