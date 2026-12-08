@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://openpaygate.org/zh/">官方网站</a> ·
-  <a href="https://openpaygate.org/llms.txt">llms.txt</a> ·
+  <a href="https://openpaygate.github.io/zh/">官方网站</a> ·
+  <a href="https://openpaygate.github.io/llms.txt">llms.txt</a> ·
   <a href="./README.md">English</a> | 简体中文
 </p>
 

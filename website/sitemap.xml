@@ -3,17 +3,17 @@
   xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
   xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
-    <loc>https://openpaygate.org/</loc>
+    <loc>https://openpaygate.github.io/</loc>
     <lastmod>2026-12-08</lastmod>
-    <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.org/" />
-    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.org/zh/" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.org/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.github.io/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/" />
   </url>
   <url>
-    <loc>https://openpaygate.org/zh/</loc>
+    <loc>https://openpaygate.github.io/zh/</loc>
     <lastmod>2026-12-08</lastmod>
-    <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.org/" />
-    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.org/zh/" />
-    <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.org/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.github.io/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/" />
   </url>
 </urlset>

@@ -33,4 +33,4 @@ Allow: /
 User-agent: DuckAssistBot
 Allow: /
 
-Sitemap: https://openpaygate.org/sitemap.xml
+Sitemap: https://openpaygate.github.io/sitemap.xml
