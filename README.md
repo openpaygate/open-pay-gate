@@ -1,4 +1,8 @@
-# OpenPayGate
+<p align="center">
+  <img src="./docs/images/openpaygate-logo-rounded.svg" alt="OpenPayGate Logo" width="84" height="84" />
+</p>
+
+<h1 align="center">OpenPayGate</h1>
 
 <p align="center">
   <strong>Open-source, self-hosted, 100% non-custodial multi-chain stablecoin (USDT / USDC) payment gateway</strong><br/>

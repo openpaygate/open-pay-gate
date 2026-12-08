@@ -7,6 +7,7 @@ import {
   IconClock,
   IconCopy,
   IconExternal,
+  IconLogo,
   IconMoon,
   IconQr,
   IconShield,
@@ -450,7 +451,11 @@ export default function CheckoutPage({
           {/* Header */}
           <div className="checkout-header">
             <div className="checkout-merchant">
-              <div className="merchant-avatar">{merchantTitle.slice(0, 1).toUpperCase()}</div>
+              {state.project_name ? (
+                <div className="merchant-avatar">{merchantTitle.slice(0, 1).toUpperCase()}</div>
+              ) : (
+                <IconLogo size={34} />
+              )}
               <div>
                 <div style={{ fontWeight: 600, fontSize: 14.5 }}>{merchantTitle}</div>
                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>{state.order_id}</div>
@@ -868,7 +873,7 @@ export default function CheckoutPage({
         </div>
 
         <div className="checkout-footer">
-          <IconShield size={14} />
+          <IconLogo size={16} />
           <span>{t.trustFooter}</span>
         </div>
       </div>

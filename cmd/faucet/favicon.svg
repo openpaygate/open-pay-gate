@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+<defs>
+  <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <stop offset="0%" stop-color="#4F46E5"/>
+    <stop offset="100%" stop-color="#312E81"/>
+  </linearGradient>
+  <mask id="pillar-mask">
+    <rect width="24" height="24" fill="#FFFFFF"/>
+    <polygon points="4.31,15.82 19.69,7.48 19.69,10.44 4.31,18.77" fill="#4A4A4A"/>
+  </mask>
+</defs>
+  <rect width="24" height="24" rx="6" fill="url(#bg)"/>
+  <g mask="url(#pillar-mask)" fill="#FFFFFF">
+    <polygon points="7.41,5.58 9.98,4.18 9.98,18.71 7.41,20.11"/>
+    <polygon points="10.59,3.89 16.59,7.14 16.59,15.13 14.02,16.52 14.02,8.53 10.59,6.68"/>
+  </g>
+  <polygon points="4.78,16.17 19.22,8.35 19.22,10.08 4.78,17.91" fill="#FFFFFF" fill-opacity="0.96"/>
+</svg>

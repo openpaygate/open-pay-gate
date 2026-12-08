@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,9 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/shopspring/decimal"
 )
+
+//go:embed favicon.svg
+var faucetFaviconSVG []byte
 
 const (
 	// Anvil default unlocked account #0 (funded with 10,000 ETH + 1,000,000 Mock USDC/USDT)
@@ -124,6 +128,11 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("/favicon.svg", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		_, _ = w.Write(faucetFaviconSVG)
+	})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -300,6 +309,7 @@ const faucetHTML = `<!doctype html>
 <head>
 <meta charset="utf-8"/>
 <title>OpenPayGate — Foundry Anvil Sandbox Faucet</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #0b1020; color: #e8eefc; max-width: 620px; margin: 36px auto; padding: 0 16px; line-height: 1.5; }
   .card { background: #121a30; border: 1px solid #223055; border-radius: 14px; padding: 20px; margin-bottom: 16px; }
@@ -316,7 +326,7 @@ const faucetHTML = `<!doctype html>
 </head>
 <body>
   <div class="card">
-    <h2>Foundry Anvil Local EVM Sandbox</h2>
+    <h2 style="display:flex;align-items:center;gap:10px"><img src="/favicon.svg" alt="OpenPayGate" width="26" height="26"/>Foundry Anvil Local EVM Sandbox</h2>
     <div id="status" style="color:#93a4cc;font-size:13px;margin-bottom:12px">Connecting to Anvil RPC...</div>
     <button onclick="mine(20)">Mine 20 Blocks (Instant Confirmations)</button>
     <button class="warn" onclick="reorg()">Trigger Real Reorg (evm_revert)</button>

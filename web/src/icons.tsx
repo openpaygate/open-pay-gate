@@ -13,17 +13,39 @@ const base = (size = 16) => ({
   strokeLinejoin: 'round' as const,
 });
 
-export const IconLogo = ({ size = 22 }: IconProps) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <rect width="24" height="24" rx="6" fill="currentColor" fillOpacity="0.12" />
-    <path
-      d="M7 12.5C7 9.46 9.46 7 12.5 7H17V11.5C17 14.54 14.54 17 11.5 17H7V12.5Z"
-      stroke="currentColor"
-      strokeWidth="2"
-    />
-    <circle cx="12" cy="12" r="2" fill="currentColor" />
-  </svg>
-);
+export const IconLogo = ({ size = 22, className }: IconProps) => {
+  const uid = React.useId().replace(/:/g, '');
+  const bgId = `opg-bg-${uid}`;
+  const maskId = `opg-mask-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={className}
+      style={{ flexShrink: 0, display: 'inline-block' }}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={bgId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#4F46E5" />
+          <stop offset="100%" stopColor="#312E81" />
+        </linearGradient>
+        <mask id={maskId}>
+          <rect width="24" height="24" fill="#FFFFFF" />
+          <polygon points="4.31,15.82 19.69,7.48 19.69,10.44 4.31,18.77" fill="#4A4A4A" />
+        </mask>
+      </defs>
+      <rect width="24" height="24" rx="6" fill={`url(#${bgId})`} />
+      <g mask={`url(#${maskId})`} fill="#FFFFFF">
+        <polygon points="7.41,5.58 9.98,4.18 9.98,18.71 7.41,20.11" />
+        <polygon points="10.59,3.89 16.59,7.14 16.59,15.13 14.02,16.52 14.02,8.53 10.59,6.68" />
+      </g>
+      <polygon points="4.78,16.17 19.22,8.35 19.22,10.08 4.78,17.91" fill="#FFFFFF" fillOpacity="0.96" />
+    </svg>
+  );
+};
 
 export const IconOverview = ({ size = 16 }: IconProps) => (
   <svg {...base(size)}>

@@ -1,4 +1,8 @@
-# OpenPayGate
+<p align="center">
+  <img src="./docs/images/openpaygate-logo-rounded.svg" alt="OpenPayGate Logo" width="84" height="84" />
+</p>
+
+<h1 align="center">OpenPayGate</h1>
 
 <p align="center">
   <strong>开源、自托管、100% 非托管多链稳定币（USDT / USDC）支付网关</strong><br/>
