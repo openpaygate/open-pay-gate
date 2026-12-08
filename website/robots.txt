@@ -1,0 +1,27 @@
+# OpenPayGate Official Website — Search & Generative AI Crawlers Welcomed
+User-agent: *
+Allow: /
+
+# Explicitly welcome AI search and citation crawlers (GEO)
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: anthropic-ai
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+Sitemap: https://openpaygate.org/sitemap.xml

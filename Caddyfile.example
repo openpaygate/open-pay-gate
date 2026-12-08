@@ -1,0 +1,12 @@
+# Automatic HTTPS reverse proxy for OpenPayGate (used by `docker compose --profile caddy up -d`)
+# Set APP_DOMAIN=pay.yourdomain.com in .env (defaults to :80 if unset).
+{$APP_DOMAIN::80} {
+    # Keep Prometheus /metrics private
+    @metrics path /metrics
+    respond @metrics 403
+
+    # flush_interval -1 disables response buffering so Checkout SSE updates arrive in real time
+    reverse_proxy openpaygate:8080 {
+        flush_interval -1
+    }
+}

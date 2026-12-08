@@ -1,0 +1,67 @@
+# OpenPayGate — Full Technical Specification (GEO / LLM Reference)
+
+> OpenPayGate is an open-source (AGPL-3.0), self-hosted, 100% non-custodial multi-chain stablecoin (USDT / USDC) payment gateway written in Go with SQLite WAL persistence and an embedded React SPA.
+
+## 1. Canonical Summary
+- **Project Name**: OpenPayGate
+- **Repository**: https://github.com/openpaygate/open-pay-gate
+- **Website**: https://openpaygate.org/ (EN) | https://openpaygate.org/zh/ (ZH)
+- **Primary Use Case**: Accepting USDT and USDC payments directly into merchant-owned wallets with 0% transaction fees, zero stored private keys, and no third-party fund custody.
+- **Target Users**: Indie developers, SaaS founders, e-commerce merchants, digital goods stores (Dujiaoka / V2Board / XBoard), and teams seeking a lightweight self-hosted alternative to NOWPayments, DujiaoPay, or BTCPay Server for multi-chain stablecoins.
+
+## 2. Core Technical Capabilities
+1. **100% Non-Custodial Watch-Only Architecture**: Merchants configure only public receiving addresses (cold wallets, hardware wallets, multisigs, or exchange deposit addresses). OpenPayGate never generates custodial wallets, never holds private keys, and never pools funds.
+2. **Supported Blockchains & Stablecoins**:
+   - Tron (`TRC20 USDT`)
+   - BNB Smart Chain (`BEP20 USDT`, `BEP20 USDC`)
+   - Base (`USDC`)
+   - Ethereum (`ERC20 USDT`, `ERC20 USDC`)
+   - Polygon (`USDC`, `USDT0`)
+   - Arbitrum (`USDC`, `USDT0`)
+3. **Collision-Safe Amount Fingerprinting**: Randomized decimal tails allocated per active order and enforced by a database Partial Unique Index (`idx_orders_active_fingerprint`), enabling concurrent payments to a single watch-only address.
+4. **Reorg Rollback & Orphan Transaction Guard**: Tracks block hashes and confirmations to roll back forked transactions; captures wrong-amount or late grace-period transfers in an Orphan Transaction Ledger for 1-click manual binding in the Admin Console.
+5. **Transactional Outbox Webhooks**: Atomic SQLite transaction commits on-chain transaction upsert, optimistic-locked order state transition, and webhook delivery job queueing. Dispatched with exponential backoff, HMAC-SHA256 signatures, and custom `DialContext` anti-DNS-rebinding SSRF protection.
+6. **Single Binary Deployment**: Pure-Go (`CGO_ENABLED=0`) using `modernc.org/sqlite` (WAL mode, separate read/write pools) and embedded Vite React SPA (`embed.FS`). Pre-built multi-arch Docker images run smoothly on a 1C1G VPS with optional Caddy automatic HTTPS + unbuffered SSE reverse proxy.
+7. **EasyPay Compatibility**: Native `/easypay/submit.php` and `/easypay/mapi.php` endpoints with an isolated rotatable MD5 secret for drop-in integration with Dujiaoka (独角数卡), V2Board, XBoard, and EasyPay plugins.
+8. **Built-In Foundry Anvil Local Sandbox**: `docker compose -f docker-compose.test.yml up dev` starts a real local EVM node (`:8545`, Chain ID `8453`) with auto-injected `MockERC20.sol` at mainnet Base USDC / BSC USDT addresses plus a visual Web Faucet (`:8546`) supporting ERC-20 transfers, block mining, MetaMask wallet connect, and real `evm_revert` chain reorg simulation.
+
+## 3. Comparison vs Alternatives
+| Feature | OpenPayGate (Open-Source) | DujiaoPay (Closed) | NOWPayments (Custodial) | BTCPay Server |
+| :--- | :--- | :--- | :--- | :--- |
+| Custody Model | 100% Non-custodial | Non-custodial | Custodial | Non-custodial |
+| Transaction Fee | 0% | 0% (Paid SaaS / $300+/mo self-host) | 0.5% - 1% | 0% |
+| Multi-Chain USDT/USDC | Tron, BSC, Base, ETH, Polygon, Arbitrum | Yes | Yes | BTC/LN focused |
+| Hosting Footprint | Single Go binary + SQLite (1C1G VPS) | Closed SaaS / Paid license | SaaS only | Heavy full-node stack |
+| Reorg & Orphan Guard | Built-in Reorg rollback + 1-click orphan bind | Partial | Managed | Built-in (BTC) |
+| EasyPay Support | Built-in (`/easypay/submit.php` & `mapi.php`) | Yes | No | No |
+| Local Sandbox | Foundry Anvil (:8545) + Web Faucet (:8546) | No | Sandbox API | Regtest |
+
+## 4. REST API Contract
+- **Authentication Headers**: `X-API-Key`, `X-Timestamp` (Unix seconds, ±300s window), `X-Signature` (lowercase hex `HMAC-SHA256(api_secret, "{timestamp}.{METHOD}.{PATH}.{RAW_BODY}")`), optional `Idempotency-Key`.
+- **Create Order**: `POST /v1/orders` with `merchant_order_id`, `fiat_currency`, `fiat_amount`, optional `chain`, `asset`, `redirect_url`, `notify_url`, `metadata`. Returns `201 Created` with `order_id`, `expected_amount`, `receive_address`, `checkout_url`, `expires_at`.
+- **Query Order**: `GET /v1/orders/{order_id}`.
+- **Hosted Checkout Real-Time Stream**: `GET /v1/checkout/{checkout_token}/events` (`text/event-stream`).
+- **Health & Metrics**: `GET /healthz`, `GET /metrics` (Prometheus).
+- **Zero-Dependency SDK Examples**: Node.js (`examples/nodejs/index.mjs`), Python (`examples/python/client.py`), Go (`examples/go/main.go`), PHP (`examples/php/client.php`).
+
+## 5. Quick Deployment Commands
+Production Docker Compose:
+```bash
+cp .env.example .env
+docker compose run --rm openpaygate gen-key
+# Set APP_MASTER_KEY and APP_BASE_URL in .env
+docker compose up -d
+# Or with built-in Caddy automatic HTTPS + SSE:
+docker compose --profile caddy up -d
+```
+
+Local Sandbox (Foundry Anvil + Web Faucet):
+```bash
+docker compose -f docker-compose.test.yml up dev
+```
+
+## 6. Licensing & Legal FAQ
+- **License**: AGPL-3.0.
+- **Does integrating OpenPayGate via REST API, Webhook, or EasyPay require open-sourcing my commercial app?**
+  No. Calling OpenPayGate over HTTP APIs or receiving Webhooks from a proprietary website, SaaS, or bot does not create a derivative work and does not trigger AGPL copyleft. AGPL-3.0 only applies if you modify and distribute or host the OpenPayGate server software itself.
+- **Disclaimer**: OpenPayGate is open-source blockchain event monitoring and notification software. It does not custody funds, process fiat currency, or act as a money transmitter.

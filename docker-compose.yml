@@ -1,0 +1,52 @@
+services:
+  openpaygate:
+    # Default: use pre-built multi-arch image (fast & safe on 1C1G VPS).
+    # To build locally from source instead, comment out `image:` and uncomment `build:`.
+    image: ghcr.io/openpaygate/open-pay-gate:latest
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    container_name: openpaygate
+    restart: unless-stopped
+    ports:
+      - "${OPENPAYGATE_PORT:-8080}:8080"
+    env_file:
+      - .env
+    environment:
+      # Always store SQLite inside the mounted /data volume inside the container
+      - DB_DSN=/data/openpaygate.db
+    volumes:
+      # Named volume automatically inherits nonroot (65532:65532) permissions from the image.
+      # If you prefer a bind mount (./data:/data) on Linux, run: mkdir -p ./data && chown -R 65532:65532 ./data
+      - openpaygate_data:/data
+    healthcheck:
+      test: ["CMD", "/openpaygate", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Optional 1-command automatic HTTPS reverse proxy with SSE buffering disabled.
+  # Usage: set APP_DOMAIN=pay.yourdomain.com in .env, then run:
+  #   docker compose --profile caddy up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    container_name: openpaygate-caddy
+    restart: unless-stopped
+    depends_on:
+      openpaygate:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  openpaygate_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,17 @@
+.git
+.env
+.env.local
+data/
+dist/
+bin/
+openpaygate
+openpaygate.exe
+web/node_modules/
+web/dist/
+docs-site/node_modules/
+docs-site/dist/
+sandbox/out/
+sandbox/cache/
+*.db
+*.db-shm
+*.db-wal
