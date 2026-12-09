@@ -6,42 +6,82 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/openpaygate/openpaygate/internal/domain"
+	"github.com/openpaygate/openpaygate/internal/events"
 	"github.com/openpaygate/openpaygate/internal/security"
 )
 
+type txEffects struct {
+	enqueuedWebhook bool
+	alerts          []alertMsg
+	changedTokens   []string
+}
+
+type alertMsg struct{ title, body string }
+
 type Service struct {
 	store     domain.Store
-	onWebhook func() // optional non-blocking nudge to webhook dispatcher
+	onWebhook func()
 	onAlert   func(title, body string)
+	hub       *events.OrderHub
 }
 
 func NewService(store domain.Store, onWebhook func()) *Service {
 	return &Service{store: store, onWebhook: onWebhook}
 }
 
-// SetAlertHandler registers an optional non-blocking alert callback (e.g. Telegram).
-func (s *Service) SetAlertHandler(fn func(title, body string)) {
-	s.onAlert = fn
-}
+func (s *Service) SetAlertHandler(fn func(title, body string)) { s.onAlert = fn }
+func (s *Service) SetOrderHub(hub *events.OrderHub)            { s.hub = hub }
 
-func (s *Service) HandleTransferEvents(ctx context.Context, chainID string, latestBlock uint64, events []domain.TransferEvent) error {
-	now := time.Now().UTC()
-	for _, ev := range events {
-		if err := s.processSingleEvent(ctx, chainID, latestBlock, ev, now); err != nil {
-			slog.Error("failed processing transfer event", "chain", chainID, "tx_hash", ev.TxHash, "err", err)
-			return err
+func (s *Service) runTxWithEffects(ctx context.Context, fn func(ctx context.Context, tx domain.TxStore, fx *txEffects) error) error {
+	var fx txEffects
+	err := s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
+		return fn(ctx, tx, &fx)
+	})
+	if err != nil {
+		return err
+	}
+	if fx.enqueuedWebhook && s.onWebhook != nil {
+		s.onWebhook()
+	}
+	if s.onAlert != nil {
+		for _, a := range fx.alerts {
+			s.onAlert(a.title, a.body)
+		}
+	}
+	if s.hub != nil {
+		for _, tok := range fx.changedTokens {
+			s.hub.Publish(tok)
 		}
 	}
 	return nil
 }
 
-func (s *Service) processSingleEvent(ctx context.Context, chainID string, latestBlock uint64, ev domain.TransferEvent, now time.Time) error {
+// HandleTransferEvents ingests an entire scanned batch atomically in a single SQLite write transaction.
+func (s *Service) HandleTransferEvents(ctx context.Context, chainID string, latestBlock uint64, evs []domain.TransferEvent) error {
+	if len(evs) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	return s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
+		for _, ev := range evs {
+			if err := s.processEventInTx(ctx, tx, chainID, latestBlock, ev, now, fx); err != nil {
+				slog.Error("failed processing transfer event", "chain", chainID, "tx_hash", ev.TxHash, "err", err)
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Service) processEventInTx(ctx context.Context, tx domain.TxStore, chainID string, latestBlock uint64, ev domain.TransferEvent, now time.Time, fx *txEffects) error {
 	toAddr, err := chain.NormalizeAddress(chainID, ev.ToAddress)
 	if err != nil {
 		slog.Warn("skipping transfer event with invalid to_address", "chain", chainID, "tx_hash", ev.TxHash, "to", ev.ToAddress, "err", err)
@@ -51,13 +91,19 @@ func (s *Service) processSingleEvent(ctx context.Context, chainID string, latest
 	if normFrom, err := chain.NormalizeAddress(chainID, ev.FromAddress); err == nil {
 		fromAddr = normFrom
 	}
-
 	amt, err := chain.ParseRawAmount(ev.AmountRaw, ev.Decimals)
-	if err != nil {
-		slog.Warn("skipping transfer event with invalid amount", "chain", chainID, "tx_hash", ev.TxHash, "amount_raw", ev.AmountRaw, "err", err)
+	if err != nil || amt.LessThanOrEqual(decimal.Zero) {
 		return nil
 	}
-	if amt.LessThanOrEqual(decimal.Zero) {
+
+	// P0-2 Double-Spend Defense: strictly short-circuit any already-recorded (chain, tx_hash, log_index)
+	// before attempting order matching, preventing re-scans from re-binding spent txs to new orders
+	// or re-emitting duplicate late_paid/orphan alerts.
+	exists, err := tx.HasChainTransaction(ctx, chainID, ev.TxHash, ev.LogIndex)
+	if err != nil {
+		return err
+	}
+	if exists {
 		return nil
 	}
 
@@ -67,138 +113,153 @@ func (s *Service) processSingleEvent(ctx context.Context, chainID string, latest
 		return err
 	}
 
-	enqueuedWebhook := false
-	var alertTitle, alertBody string
-	err = s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
-		o, err := tx.FindMatchingOrderForTransfer(ctx, chainID, ev.Asset, toAddr, amt, now)
-		if errors.Is(err, domain.ErrNotFound) {
-			// Record orphan/unmatched transfer if destination is a monitored merchant wallet.
-			w, wErr := tx.FindWalletByAddress(ctx, chainID, ev.Asset, toAddr)
-			if wErr != nil {
-				return nil
-			}
-			exists, _ := tx.HasChainTransaction(ctx, chainID, ev.TxHash, ev.LogIndex)
-			if !exists {
-				alertTitle = "Unmatched / Orphan Transfer"
-				alertBody = fmt.Sprintf("Chain: `%s` | Asset: `%s`\nAmount: `%s`\nTo: `%s`\nTx: `%s`", chainID, ev.Asset, amt.String(), toAddr, ev.TxHash)
-			}
-			return tx.UpsertChainTransaction(ctx, &domain.ChainTransaction{
-				ID:            "tx_" + txIDHex,
-				TenantID:      w.TenantID,
-				ProjectID:     w.ProjectID,
-				OrderID:       nil,
-				MatchStatus:   domain.MatchStatusUnmatched,
-				Chain:         chainID,
-				Asset:         ev.Asset,
-				TxHash:        ev.TxHash,
-				LogIndex:      ev.LogIndex,
-				BlockNumber:   ev.BlockNumber,
-				BlockHash:     ev.BlockHash,
-				FromAddress:   fromAddr,
-				ToAddress:     toAddr,
-				Amount:        amt,
-				Confirmations: confs,
-				IsReorged:     false,
-				DetectedAt:    now,
-			})
-		}
-		if err != nil {
-			return err
-		}
-
-		orderID := o.ID
-		if err := tx.UpsertChainTransaction(ctx, &domain.ChainTransaction{
-			ID:            "tx_" + txIDHex,
-			TenantID:      o.TenantID,
-			ProjectID:     o.ProjectID,
-			OrderID:       &orderID,
-			MatchStatus:   domain.MatchStatusMatched,
-			Chain:         chainID,
-			Asset:         ev.Asset,
-			TxHash:        ev.TxHash,
-			LogIndex:      ev.LogIndex,
-			BlockNumber:   ev.BlockNumber,
-			BlockHash:     ev.BlockHash,
-			FromAddress:   fromAddr,
-			ToAddress:     toAddr,
-			Amount:        amt,
-			Confirmations: confs,
-			IsReorged:     false,
-			DetectedAt:    now,
-		}); err != nil {
-			return err
-		}
-
-		// Late payment inside grace period: alert merchant via order.late_paid without auto-fulfilling.
-		if o.Status == domain.OrderStatusExpired {
-			if err := s.enqueueOrderWebhook(ctx, tx, o, "order.late_paid", []string{ev.TxHash}, now); err != nil {
-				return err
-			}
-			enqueuedWebhook = true
-			alertTitle = "Late Payment (Grace Period)"
-			alertBody = fmt.Sprintf("Order: `%s` (%s)\nAmount: `%s %s` on `%s`\nTx: `%s`", o.ID, o.MerchantOrderID, amt.String(), ev.Asset, chainID, ev.TxHash)
+	o, err := tx.FindMatchingOrderForTransfer(ctx, chainID, ev.Asset, toAddr, amt, now)
+	if errors.Is(err, domain.ErrNotFound) {
+		w, wErr := tx.FindWalletByAddress(ctx, chainID, ev.Asset, toAddr)
+		if wErr != nil {
 			return nil
 		}
-
-		eventType, err := s.recalculateOrderState(ctx, tx, o, now)
-		if err != nil {
-			return err
-		}
-		if eventType != "" {
-			enqueuedWebhook = true
-			if eventType == "order.paid" || eventType == "order.overpaid" {
-				alertTitle = "Payment Confirmed"
-				alertBody = fmt.Sprintf("Order: `%s` (%s)\nPaid: `%s %s` on `%s`\nTx: `%s`", o.ID, o.MerchantOrderID, o.PaidAmount.String(), ev.Asset, chainID, ev.TxHash)
-			}
-		}
-		return nil
-	})
-	if err == nil {
-		if enqueuedWebhook && s.onWebhook != nil {
-			s.onWebhook()
-		}
-		if alertTitle != "" && s.onAlert != nil {
-			s.onAlert(alertTitle, alertBody)
-		}
+		fx.alerts = append(fx.alerts, alertMsg{
+			title: "Unmatched / Orphan Transfer",
+			body:  fmt.Sprintf("Chain: %s | Asset: %s\nAmount: %s\nTo: %s\nTx: %s", chainID, ev.Asset, amt.String(), toAddr, ev.TxHash),
+		})
+		return tx.UpsertChainTransaction(ctx, &domain.ChainTransaction{
+			ID: "tx_" + txIDHex, TenantID: w.TenantID, ProjectID: w.ProjectID,
+			MatchStatus: domain.MatchStatusUnmatched, Chain: chainID, Asset: ev.Asset,
+			TxHash: ev.TxHash, LogIndex: ev.LogIndex, BlockNumber: ev.BlockNumber, BlockHash: ev.BlockHash,
+			FromAddress: fromAddr, ToAddress: toAddr, Amount: amt, Confirmations: confs, DetectedAt: now,
+		})
 	}
-	return err
-}
-
-func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, latestBlock uint64, sc domain.ChainScanner) error {
-	unconfirmed, err := s.store.ListUnconfirmedTransactions(ctx, chainID)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+
+	orderID := o.ID
+	if err := tx.UpsertChainTransaction(ctx, &domain.ChainTransaction{
+		ID: "tx_" + txIDHex, TenantID: o.TenantID, ProjectID: o.ProjectID, OrderID: &orderID,
+		MatchStatus: domain.MatchStatusMatched, Chain: chainID, Asset: ev.Asset,
+		TxHash: ev.TxHash, LogIndex: ev.LogIndex, BlockNumber: ev.BlockNumber, BlockHash: ev.BlockHash,
+		FromAddress: fromAddr, ToAddress: toAddr, Amount: amt, Confirmations: confs, DetectedAt: now,
+	}); err != nil {
+		return err
+	}
+
+	// Late payment inside grace period: alert merchant via order.late_paid without auto-fulfilling.
+	if o.Status == domain.OrderStatusExpired {
+		if err := s.enqueueOrderWebhook(ctx, tx, o, nil, "order.late_paid", []string{ev.TxHash}, now); err != nil {
+			return err
+		}
+		fx.enqueuedWebhook = true
+		fx.alerts = append(fx.alerts, alertMsg{
+			title: "Late Payment (Grace Period)",
+			body:  fmt.Sprintf("Order: %s (%s)\nAmount: %s %s on %s\nTx: %s", o.ID, o.MerchantOrderID, amt.String(), ev.Asset, chainID, ev.TxHash),
+		})
+		return nil
+	}
+
+	eventType, changed, err := s.recalculateOrderState(ctx, tx, o, now)
+	if err != nil {
+		return err
+	}
+	if changed {
+		fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
+	}
+	if eventType != "" {
+		fx.enqueuedWebhook = true
+		if eventType == "order.paid" || eventType == "order.overpaid" {
+			fx.alerts = append(fx.alerts, alertMsg{
+				title: "Payment Confirmed",
+				body:  fmt.Sprintf("Order: %s (%s)\nPaid: %s %s on %s\nTx: %s", o.ID, o.MerchantOrderID, o.PaidAmount.String(), ev.Asset, chainID, ev.TxHash),
+			})
+		}
+	}
+	return nil
+}
+
+type txStatusResult struct {
+	blkNum   uint64
+	blkHash  string
+	reverted bool
+	err      error
+}
+
+// AdvanceConfirmations fans out GetTxStatus concurrently (deduplicated by txHash) and applies all
+// confirmation/reorg updates in a single batched write transaction.
+func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, latestBlock uint64, sc domain.ChainScanner) error {
+	unconfirmed, err := s.store.ListUnconfirmedTransactions(ctx, chainID)
+	if err != nil || len(unconfirmed) == 0 {
+		return err
+	}
+
+	// Deduplicate RPC calls by txHash and execute with bounded concurrency (8 workers).
+	uniqueHashes := make([]string, 0, len(unconfirmed))
+	seen := make(map[string]struct{}, len(unconfirmed))
 	for _, ct := range unconfirmed {
 		if ct.OrderID == nil {
 			continue
 		}
-		blkNum, blkHash, reverted, err := sc.GetTxStatus(ctx, ct.TxHash)
-		if err != nil {
-			slog.Warn("check tx status failed", "chain", chainID, "tx_hash", ct.TxHash, "err", err)
-			continue
+		if _, ok := seen[ct.TxHash]; !ok {
+			seen[ct.TxHash] = struct{}{}
+			uniqueHashes = append(uniqueHashes, ct.TxHash)
 		}
+	}
+	if len(uniqueHashes) == 0 {
+		return nil
+	}
 
-		isReorged := reverted || blkNum == 0 || (blkHash != "" && ct.BlockHash != "" && blkHash != ct.BlockHash)
-		if isReorged {
-			ct.IsReorged = true
-			ct.Confirmations = 0
-		} else {
-			ct.BlockNumber = blkNum
-			if blkHash != "" {
-				ct.BlockHash = blkHash
+	results := make(map[string]txStatusResult, len(uniqueHashes))
+	var resMu sync.Mutex
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.SetLimit(8)
+	for _, h := range uniqueHashes {
+		txHash := h
+		eg.Go(func() error {
+			blkNum, blkHash, reverted, rpcErr := sc.GetTxStatus(egCtx, txHash)
+			resMu.Lock()
+			results[txHash] = txStatusResult{blkNum: blkNum, blkHash: blkHash, reverted: reverted, err: rpcErr}
+			resMu.Unlock()
+			return nil
+		})
+	}
+	_ = eg.Wait()
+
+	now := time.Now().UTC()
+	return s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
+		for _, ct := range unconfirmed {
+			if ct.OrderID == nil {
+				continue
 			}
-			ct.Confirmations = calcConfirmations(blkNum, latestBlock)
-		}
+			res, ok := results[ct.TxHash]
+			if !ok || res.err != nil {
+				if ok && res.err != nil {
+					slog.Warn("check tx status failed", "chain", chainID, "tx_hash", ct.TxHash, "err", res.err)
+				}
+				continue
+			}
 
-		enqueuedWebhook := false
-		var alertTitle, alertBody string
-		if isReorged {
-			alertTitle = "Chain Reorg Detected"
-			alertBody = fmt.Sprintf("Order: `%s`\nChain: `%s` | Asset: `%s`\nAmount: `%s`\nReorged Tx: `%s`", *ct.OrderID, chainID, ct.Asset, ct.Amount.String(), ct.TxHash)
-		}
-		err = s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
+			isReorged := res.reverted || res.blkNum == 0 || (res.blkHash != "" && ct.BlockHash != "" && res.blkHash != ct.BlockHash)
+			if isReorged {
+				ct.IsReorged = true
+				ct.Confirmations = 0
+				fx.alerts = append(fx.alerts, alertMsg{
+					title: "Chain Reorg Detected",
+					body:  fmt.Sprintf("Order: %s\nChain: %s | Asset: %s\nAmount: %s\nReorged Tx: %s", *ct.OrderID, chainID, ct.Asset, ct.Amount.String(), ct.TxHash),
+				})
+			} else {
+				newConfs := calcConfirmations(res.blkNum, latestBlock)
+				if ct.BlockNumber == res.blkNum && ct.Confirmations == newConfs && (res.blkHash == "" || ct.BlockHash == res.blkHash) {
+					// Nothing changed for this tx; still check if order needs state catch-up if already met confs.
+					if newConfs < 1 {
+						continue
+					}
+				}
+				ct.BlockNumber = res.blkNum
+				if res.blkHash != "" {
+					ct.BlockHash = res.blkHash
+				}
+				ct.Confirmations = newConfs
+			}
+
 			if err := tx.UpsertChainTransaction(ctx, ct); err != nil {
 				return err
 			}
@@ -206,43 +267,36 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 			if err != nil {
 				return err
 			}
-			eventType, err := s.recalculateOrderState(ctx, tx, o, now)
+			eventType, changed, err := s.recalculateOrderState(ctx, tx, o, now)
 			if err != nil {
 				return err
 			}
+			if changed {
+				fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
+			}
 			if eventType != "" {
-				enqueuedWebhook = true
+				fx.enqueuedWebhook = true
 				if eventType == "order.paid" || eventType == "order.overpaid" {
-					alertTitle = "Payment Confirmed"
-					alertBody = fmt.Sprintf("Order: `%s` (%s)\nPaid: `%s %s` on `%s`\nTx: `%s`", o.ID, o.MerchantOrderID, o.PaidAmount.String(), ct.Asset, chainID, ct.TxHash)
+					fx.alerts = append(fx.alerts, alertMsg{
+						title: "Payment Confirmed",
+						body:  fmt.Sprintf("Order: %s (%s)\nPaid: %s %s on %s\nTx: %s", o.ID, o.MerchantOrderID, o.PaidAmount.String(), ct.Asset, chainID, ct.TxHash),
+					})
 				}
 			}
-			return nil
-		})
-		if err != nil {
-			slog.Error("advance confirmation tx failed", "order_id", *ct.OrderID, "err", err)
-			continue
 		}
-		if enqueuedWebhook && s.onWebhook != nil {
-			s.onWebhook()
-		}
-		if alertTitle != "" && s.onAlert != nil {
-			s.onAlert(alertTitle, alertBody)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
-// ManualBindOrphanTx binds an unmatched transaction to an order and marks the order paid.
+// ManualBindOrphanTx binds an unmatched transaction to a compatible non-terminal order and marks it paid.
 func (s *Service) ManualBindOrphanTx(ctx context.Context, tenantID, txID, orderID string) error {
 	now := time.Now().UTC()
-	enqueued := false
-	err := s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
+	return s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
 		ct, err := tx.GetChainTransactionByID(ctx, txID)
 		if err != nil {
 			return err
 		}
-		if ct.TenantID != tenantID || ct.MatchStatus != domain.MatchStatusUnmatched {
+		if ct.TenantID != tenantID || ct.MatchStatus != domain.MatchStatusUnmatched || ct.OrderID != nil || ct.IsReorged {
 			return domain.ErrConflict
 		}
 		o, err := tx.GetOrderByID(ctx, tenantID, orderID)
@@ -252,6 +306,12 @@ func (s *Service) ManualBindOrphanTx(ctx context.Context, tenantID, txID, orderI
 		if o.IsTerminal() {
 			return domain.ErrInvalidTransition
 		}
+		if o.Chain != "" && (o.Chain != ct.Chain || o.Asset != ct.Asset) {
+			return fmt.Errorf("%w: transaction %s/%s does not match order %s/%s", domain.ErrInvalidInput, ct.Chain, ct.Asset, o.Chain, o.Asset)
+		}
+		if o.Chain == "" {
+			o.Chain, o.Asset, o.ReceiveAddress = ct.Chain, ct.Asset, ct.ToAddress
+		}
 
 		ct.OrderID = &o.ID
 		ct.MatchStatus = domain.MatchStatusManualBound
@@ -260,34 +320,25 @@ func (s *Service) ManualBindOrphanTx(ctx context.Context, tenantID, txID, orderI
 		}
 
 		o.PaidAmount = o.PaidAmount.Add(ct.Amount)
-		if o.Status == domain.OrderStatusPending {
-			if err := o.Transition(domain.OrderStatusDetected, now); err != nil {
-				return err
-			}
-		}
-		if err := o.Transition(domain.OrderStatusPaid, now); err != nil {
+		if err := stepToPaid(o, now); err != nil {
 			return err
 		}
 		if err := tx.UpdateOrderWithVersion(ctx, o); err != nil {
 			return err
 		}
-		if err := s.enqueueOrderWebhook(ctx, tx, o, "order.paid", []string{ct.TxHash}, now); err != nil {
+		if err := s.enqueueOrderWebhook(ctx, tx, o, nil, "order.paid", []string{ct.TxHash}, now); err != nil {
 			return err
 		}
-		enqueued = true
+		fx.enqueuedWebhook = true
+		fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
 		return nil
 	})
-	if err == nil && enqueued && s.onWebhook != nil {
-		s.onWebhook()
-	}
-	return err
 }
 
 // CancelOrder manually cancels an unpaid (created or pending) order and enqueues an order.cancelled webhook.
 func (s *Service) CancelOrder(ctx context.Context, tenantID, orderID string) error {
 	now := time.Now().UTC()
-	enqueued := false
-	err := s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
+	return s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
 		o, err := tx.GetOrderByID(ctx, tenantID, orderID)
 		if err != nil {
 			return err
@@ -298,24 +349,19 @@ func (s *Service) CancelOrder(ctx context.Context, tenantID, orderID string) err
 		if err := tx.UpdateOrderWithVersion(ctx, o); err != nil {
 			return err
 		}
-		if err := s.enqueueOrderWebhook(ctx, tx, o, "order.cancelled", nil, now); err != nil {
+		if err := s.enqueueOrderWebhook(ctx, tx, o, nil, "order.cancelled", nil, now); err != nil {
 			return err
 		}
-		enqueued = true
+		fx.enqueuedWebhook = true
+		fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
 		return nil
 	})
-	if err == nil && enqueued && s.onWebhook != nil {
-		s.onWebhook()
-	}
-	return err
 }
 
-// ManualMarkPaid manually marks a non-terminal order (e.g. underpaid, expired, or pending) as paid
-// and enqueues an order.paid webhook atomically.
+// ManualMarkPaid manually marks a non-terminal order as paid and enqueues an order.paid webhook atomically.
 func (s *Service) ManualMarkPaid(ctx context.Context, tenantID, orderID string) error {
 	now := time.Now().UTC()
-	enqueued := false
-	err := s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
+	return s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
 		o, err := tx.GetOrderByID(ctx, tenantID, orderID)
 		if err != nil {
 			return err
@@ -323,74 +369,81 @@ func (s *Service) ManualMarkPaid(ctx context.Context, tenantID, orderID string) 
 		if o.IsTerminal() {
 			return domain.ErrInvalidTransition
 		}
-		if o.Status == domain.OrderStatusCreated {
-			if err := o.Transition(domain.OrderStatusPending, now); err != nil {
-				return err
-			}
-		}
-		if o.Status == domain.OrderStatusPending {
-			if err := o.Transition(domain.OrderStatusDetected, now); err != nil {
-				return err
-			}
-		}
 		if o.PaidAmount.IsZero() && o.ExpectedAmount.GreaterThan(decimal.Zero) {
 			o.PaidAmount = o.ExpectedAmount
 		}
-		if err := o.Transition(domain.OrderStatusPaid, now); err != nil {
+		if err := stepToPaid(o, now); err != nil {
 			return err
 		}
 		if err := tx.UpdateOrderWithVersion(ctx, o); err != nil {
 			return err
 		}
-		txs, _ := tx.ListTransactionsByOrder(ctx, o.ID)
+		txs, err := tx.ListTransactionsByOrder(ctx, o.ID)
+		if err != nil {
+			return err
+		}
 		var hashes []string
 		for _, ct := range txs {
 			if !ct.IsReorged {
 				hashes = append(hashes, ct.TxHash)
 			}
 		}
-		if err := s.enqueueOrderWebhook(ctx, tx, o, "order.paid", hashes, now); err != nil {
+		if err := s.enqueueOrderWebhook(ctx, tx, o, nil, "order.paid", hashes, now); err != nil {
 			return err
 		}
-		enqueued = true
+		fx.enqueuedWebhook = true
+		fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
 		return nil
 	})
-	if err == nil && enqueued && s.onWebhook != nil {
-		s.onWebhook()
-	}
-	return err
 }
 
 func (s *Service) ExpireOrders(ctx context.Context) error {
 	now := time.Now().UTC()
-	enqueued := false
-	err := s.store.RunInTx(ctx, func(ctx context.Context, tx domain.TxStore) error {
+	return s.runTxWithEffects(ctx, func(ctx context.Context, tx domain.TxStore, fx *txEffects) error {
 		expired, err := tx.ExpireOverdueOrders(ctx, now)
 		if err != nil {
 			return err
 		}
+		projCache := make(map[string]*domain.Project)
 		for _, o := range expired {
-			if err := s.enqueueOrderWebhook(ctx, tx, o, "order.expired", nil, now); err != nil {
+			proj := projCache[o.ProjectID]
+			if proj == nil {
+				if p, pErr := tx.GetProjectByID(ctx, o.TenantID, o.ProjectID); pErr == nil {
+					proj = p
+					projCache[o.ProjectID] = p
+				}
+			}
+			if err := s.enqueueOrderWebhook(ctx, tx, o, proj, "order.expired", nil, now); err != nil {
 				return err
 			}
-			enqueued = true
+			fx.enqueuedWebhook = true
+			fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
 		}
 		return nil
 	})
-	if err == nil && enqueued && s.onWebhook != nil {
-		s.onWebhook()
-	}
-	return err
 }
 
-func (s *Service) recalculateOrderState(ctx context.Context, tx domain.TxStore, o *domain.Order, now time.Time) (string, error) {
-	if o.IsTerminal() {
-		return "", nil
+func stepToPaid(o *domain.Order, now time.Time) error {
+	if o.Status == domain.OrderStatusCreated {
+		if err := o.Transition(domain.OrderStatusPending, now); err != nil {
+			return err
+		}
 	}
+	if o.Status == domain.OrderStatusPending {
+		if err := o.Transition(domain.OrderStatusDetected, now); err != nil {
+			return err
+		}
+	}
+	return o.Transition(domain.OrderStatusPaid, now)
+}
 
+func (s *Service) recalculateOrderState(ctx context.Context, tx domain.TxStore, o *domain.Order, now time.Time) (string, bool, error) {
+	if o.IsTerminal() {
+		return "", false, nil
+	}
 	txs, err := tx.ListTransactionsByOrder(ctx, o.ID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	validTotal := decimal.Zero
@@ -408,12 +461,15 @@ func (s *Service) recalculateOrderState(ctx context.Context, tx domain.TxStore, 
 	}
 
 	prevStatus := o.Status
+	prevPaid := o.PaidAmount
 	o.PaidAmount = validTotal
 
-	var targetStatus domain.OrderStatus
+	var (
+		targetStatus domain.OrderStatus
+		proj         *domain.Project
+	)
 	switch {
 	case len(validHashes) == 0:
-		// All transactions reorged away -> roll back to pending
 		targetStatus = domain.OrderStatusPending
 	case minValidConfs < o.RequiredConfirmations:
 		if prevStatus == domain.OrderStatusPending {
@@ -422,7 +478,6 @@ func (s *Service) recalculateOrderState(ctx context.Context, tx domain.TxStore, 
 			targetStatus = domain.OrderStatusConfirming
 		}
 	default:
-		// Required confirmations met
 		switch {
 		case validTotal.Equal(o.ExpectedAmount):
 			targetStatus = domain.OrderStatusPaid
@@ -430,35 +485,38 @@ func (s *Service) recalculateOrderState(ctx context.Context, tx domain.TxStore, 
 			targetStatus = domain.OrderStatusOverpaid
 		default:
 			targetStatus = domain.OrderStatusUnderpaid
-			if proj, pErr := tx.GetProjectByID(ctx, o.TenantID, o.ProjectID); pErr == nil && proj.UnderpaidTolBps > 0 {
-				bps := proj.UnderpaidTolBps
-				if bps > 10000 {
-					bps = 10000
-				}
-				minAcceptable := o.ExpectedAmount.Mul(decimal.NewFromInt(10000 - int64(bps))).Div(decimal.NewFromInt(10000))
-				if validTotal.GreaterThanOrEqual(minAcceptable) {
-					targetStatus = domain.OrderStatusPaid
+			if p, pErr := tx.GetProjectByID(ctx, o.TenantID, o.ProjectID); pErr == nil {
+				proj = p
+				if p.UnderpaidTolBps > 0 {
+					bps := min(p.UnderpaidTolBps, 10000)
+					minAcceptable := o.ExpectedAmount.Mul(decimal.NewFromInt(10000 - int64(bps))).Div(decimal.NewFromInt(10000))
+					if validTotal.GreaterThanOrEqual(minAcceptable) {
+						targetStatus = domain.OrderStatusPaid
+					}
 				}
 			}
 		}
 	}
 
+	if targetStatus == prevStatus && o.PaidAmount.Equal(prevPaid) {
+		return "", false, nil
+	}
+
 	if targetStatus != prevStatus {
-		// When jumping directly from pending to paid (e.g. fast confirmations), step through detected cleanly.
 		if prevStatus == domain.OrderStatusPending && (targetStatus == domain.OrderStatusPaid || targetStatus == domain.OrderStatusOverpaid || targetStatus == domain.OrderStatusUnderpaid) {
 			if err := o.Transition(domain.OrderStatusDetected, now); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		if err := o.Transition(targetStatus, now); err != nil {
-			return "", err
+			return "", false, err
 		}
 	} else {
 		o.UpdatedAt = now
 	}
 
 	if err := tx.UpdateOrderWithVersion(ctx, o); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	eventType := ""
@@ -475,24 +533,44 @@ func (s *Service) recalculateOrderState(ctx context.Context, tx domain.TxStore, 
 		}
 	}
 	if eventType != "" {
-		if err := s.enqueueOrderWebhook(ctx, tx, o, eventType, validHashes, now); err != nil {
-			return "", err
+		if err := s.enqueueOrderWebhook(ctx, tx, o, proj, eventType, validHashes, now); err != nil {
+			return "", true, err
 		}
 	}
-	return eventType, nil
+	return eventType, true, nil
 }
 
-func (s *Service) enqueueOrderWebhook(ctx context.Context, tx domain.TxStore, o *domain.Order, eventType string, txHashes []string, now time.Time) error {
-	// EasyPay merchants only understand final payment completion (TRADE_SUCCESS).
+type webhookEnvelope struct {
+	Event     string           `json:"event"`
+	Timestamp int64            `json:"timestamp"`
+	Data      webhookOrderData `json:"data"`
+}
+
+type webhookOrderData struct {
+	OrderID         string     `json:"order_id"`
+	MerchantOrderID string     `json:"merchant_order_id"`
+	Status          string     `json:"status"`
+	Chain           string     `json:"chain"`
+	Asset           string     `json:"asset"`
+	ExpectedAmount  string     `json:"expected_amount"`
+	PaidAmount      string     `json:"paid_amount"`
+	TxHash          string     `json:"tx_hash"`
+	TxHashes        []string   `json:"tx_hashes"`
+	PaidAt          *time.Time `json:"paid_at"`
+}
+
+func (s *Service) enqueueOrderWebhook(ctx context.Context, tx domain.TxStore, o *domain.Order, proj *domain.Project, eventType string, txHashes []string, now time.Time) error {
 	if _, isEasyPay := security.ParseEasyPayMeta(o.MetadataJSON); isEasyPay {
 		if eventType != "order.paid" && eventType != "order.overpaid" {
 			return nil
 		}
 	}
-
-	proj, err := tx.GetProjectByID(ctx, o.TenantID, o.ProjectID)
-	if err != nil {
-		return err
+	if proj == nil {
+		var err error
+		proj, err = tx.GetProjectByID(ctx, o.TenantID, o.ProjectID)
+		if err != nil {
+			return err
+		}
 	}
 	targetURL := o.NotifyURL
 	if targetURL == "" {
@@ -506,24 +584,15 @@ func (s *Service) enqueueOrderWebhook(ctx context.Context, tx domain.TxStore, o 
 	if len(txHashes) > 0 {
 		latestTxHash = txHashes[len(txHashes)-1]
 	}
-
-	payloadMap := map[string]any{
-		"event":     eventType,
-		"timestamp": now.Unix(),
-		"data": map[string]any{
-			"order_id":          o.ID,
-			"merchant_order_id": o.MerchantOrderID,
-			"status":            string(o.Status),
-			"chain":             o.Chain,
-			"asset":             o.Asset,
-			"expected_amount":   o.ExpectedAmount.String(),
-			"paid_amount":       o.PaidAmount.String(),
-			"tx_hash":           latestTxHash,
-			"tx_hashes":         txHashes,
-			"paid_at":           o.PaidAt,
+	raw, err := json.Marshal(webhookEnvelope{
+		Event:     eventType,
+		Timestamp: now.Unix(),
+		Data: webhookOrderData{
+			OrderID: o.ID, MerchantOrderID: o.MerchantOrderID, Status: string(o.Status),
+			Chain: o.Chain, Asset: o.Asset, ExpectedAmount: o.ExpectedAmount.String(),
+			PaidAmount: o.PaidAmount.String(), TxHash: latestTxHash, TxHashes: txHashes, PaidAt: o.PaidAt,
 		},
-	}
-	raw, err := json.Marshal(payloadMap)
+	})
 	if err != nil {
 		return err
 	}
@@ -532,15 +601,9 @@ func (s *Service) enqueueOrderWebhook(ctx context.Context, tx domain.TxStore, o 
 		return err
 	}
 	return tx.EnqueueWebhook(ctx, &domain.WebhookDelivery{
-		ID:          "wh_" + whIDHex,
-		TenantID:    o.TenantID,
-		OrderID:     o.ID,
-		EventType:   eventType,
-		TargetURL:   targetURL,
-		Payload:     string(raw),
-		Status:      domain.WebhookStatusPending,
-		NextRetryAt: now,
-		CreatedAt:   now,
+		ID: "wh_" + whIDHex, TenantID: o.TenantID, OrderID: o.ID,
+		EventType: eventType, TargetURL: targetURL, Payload: string(raw),
+		Status: domain.WebhookStatusPending, NextRetryAt: now, CreatedAt: now,
 	})
 }
 
@@ -550,4 +613,3 @@ func calcConfirmations(txBlock, latestBlock uint64) int {
 	}
 	return int(latestBlock-txBlock) + 1
 }
-

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/shopspring/decimal"
 )
 
@@ -63,12 +63,13 @@ func (c *chainState) mine(n uint64) uint64 {
 	return c.blockNumber
 }
 
-func (c *chainState) emitTransfer(chain, toAddr, amountStr string) (string, uint64, error) {
+func (c *chainState) emitTransfer(chainID, toAddr, amountStr string) (string, uint64, error) {
 	trimmedTo := strings.TrimSpace(toAddr)
-	if !ethcommon.IsHexAddress(trimmedTo) {
+	normTo, err := chain.ChecksumEVMAddress(trimmedTo)
+	if err != nil {
 		return "", 0, fmt.Errorf("invalid EVM address (must be 0x... 42 chars)")
 	}
-	toAddr = ethcommon.HexToAddress(trimmedTo).Hex()
+	toAddr = normTo
 	amt, err := decimal.NewFromString(strings.TrimSpace(amountStr))
 	if err != nil || amt.LessThanOrEqual(decimal.Zero) {
 		return "", 0, fmt.Errorf("invalid positive amount")
@@ -76,7 +77,7 @@ func (c *chainState) emitTransfer(chain, toAddr, amountStr string) (string, uint
 
 	contract := baseUSDCAddr
 	decimals := int32(6)
-	if strings.ToLower(chain) == "bsc" {
+	if strings.ToLower(chainID) == "bsc" {
 		contract = bscUSDTAddr
 		decimals = 18
 	}
@@ -269,27 +270,27 @@ func filterLogs(c *chainState, params []json.RawMessage) []evmLog {
 		toBlk = ^uint64(0)
 	}
 
-	addrSet := map[ethcommon.Address]struct{}{}
+	addrSet := map[string]struct{}{}
 	switch v := f.Address.(type) {
 	case string:
-		addrSet[ethcommon.HexToAddress(v)] = struct{}{}
+		addrSet[strings.ToLower(strings.TrimSpace(v))] = struct{}{}
 	case []any:
 		for _, item := range v {
 			if s, ok := item.(string); ok {
-				addrSet[ethcommon.HexToAddress(s)] = struct{}{}
+				addrSet[strings.ToLower(strings.TrimSpace(s))] = struct{}{}
 			}
 		}
 	}
 
-	toTopicSet := map[ethcommon.Hash]struct{}{}
+	toTopicSet := map[string]struct{}{}
 	if len(f.Topics) >= 3 && f.Topics[2] != nil {
 		switch v := f.Topics[2].(type) {
 		case string:
-			toTopicSet[ethcommon.HexToHash(v)] = struct{}{}
+			toTopicSet[chain.NormalizeEVMHash(v)] = struct{}{}
 		case []any:
 			for _, item := range v {
 				if s, ok := item.(string); ok {
-					toTopicSet[ethcommon.HexToHash(s)] = struct{}{}
+					toTopicSet[chain.NormalizeEVMHash(s)] = struct{}{}
 				}
 			}
 		}
@@ -307,12 +308,12 @@ func filterLogs(c *chainState, params []json.RawMessage) []evmLog {
 			continue
 		}
 		if len(addrSet) > 0 {
-			if _, ok := addrSet[ethcommon.HexToAddress(lg.Address)]; !ok {
+			if _, ok := addrSet[strings.ToLower(strings.TrimSpace(lg.Address))]; !ok {
 				continue
 			}
 		}
 		if len(toTopicSet) > 0 && len(lg.Topics) >= 3 {
-			if _, ok := toTopicSet[ethcommon.HexToHash(lg.Topics[2])]; !ok {
+			if _, ok := toTopicSet[chain.NormalizeEVMHash(lg.Topics[2])]; !ok {
 				continue
 			}
 		}
@@ -334,7 +335,8 @@ func parseHexUint(h string) uint64 {
 }
 
 func padTopic(addr string) string {
-	return ethcommon.BytesToHash(ethcommon.HexToAddress(addr).Bytes()).Hex()
+	p, _ := chain.PadEVMAddressTopic(addr)
+	return p
 }
 
 func randHex(n int) string {

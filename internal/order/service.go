@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/openpaygate/openpaygate/internal/domain"
+	"github.com/openpaygate/openpaygate/internal/events"
 	"github.com/openpaygate/openpaygate/internal/security"
 )
 
@@ -36,6 +36,7 @@ type Service struct {
 	quota              domain.QuotaGuard
 	webhookAllowHTTP   bool
 	activeChainChecker func(chainID string) bool
+	hub                *events.OrderHub
 	walletSeq          atomic.Uint64
 }
 
@@ -49,13 +50,13 @@ func NewService(store domain.Store, rates domain.RateProvider, locker domain.Loc
 	}
 }
 
-// SetActiveChainChecker registers a predicate that verifies a chain's scanner is active before allowing payment selection.
-func (s *Service) SetActiveChainChecker(fn func(chainID string) bool) {
-	s.activeChainChecker = fn
-}
+func (s *Service) SetActiveChainChecker(fn func(chainID string) bool) { s.activeChainChecker = fn }
+func (s *Service) SetOrderHub(hub *events.OrderHub)                   { s.hub = hub }
 
 func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain.Order, error) {
-	if in.Project == nil || strings.TrimSpace(in.MerchantOrderID) == "" {
+	merchantOrderID := strings.TrimSpace(in.MerchantOrderID)
+	idempKey := strings.TrimSpace(in.IdempotencyKey)
+	if in.Project == nil || merchantOrderID == "" {
 		return nil, fmt.Errorf("%w: project and merchant_order_id are required", domain.ErrInvalidInput)
 	}
 	if in.FiatAmount.LessThanOrEqual(decimal.Zero) {
@@ -66,20 +67,16 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 			return nil, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
 		}
 	}
-	if redir := strings.TrimSpace(in.RedirectURL); redir != "" {
-		u, err := url.Parse(redir)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return nil, fmt.Errorf("%w: redirect_url must be a valid http(s) URL", domain.ErrInvalidInput)
-		}
+	if err := security.ValidateHTTPURL(in.RedirectURL); err != nil {
+		return nil, fmt.Errorf("%w: redirect_url must be a valid http(s) URL", domain.ErrInvalidInput)
 	}
-
 	if err := s.quota.AllowCreateOrder(ctx, in.Project.TenantID); err != nil {
 		return nil, err
 	}
 
-	// Idempotency check
-	if in.IdempotencyKey != "" {
-		if existing, err := s.store.GetOrderByIdempotencyKey(ctx, in.Project.ID, in.IdempotencyKey); err == nil {
+	// Normalized idempotency check.
+	if idempKey != "" {
+		if existing, err := s.store.GetOrderByIdempotencyKey(ctx, in.Project.ID, idempKey); err == nil {
 			return existing, nil
 		}
 	}
@@ -89,6 +86,9 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 		return nil, err
 	}
 	baseUSD := in.FiatAmount.Mul(usdPerFiat).Round(2)
+	if baseUSD.LessThanOrEqual(decimal.Zero) {
+		return nil, fmt.Errorf("%w: converted USD amount must be at least 0.01", domain.ErrInvalidInput)
+	}
 
 	now := time.Now().UTC()
 	ttl := time.Duration(in.Project.OrderTTLSeconds) * time.Second
@@ -104,7 +104,7 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 	if err != nil {
 		return nil, err
 	}
-	tokenHex, err := security.RandomHex(16) // 128-bit CSPRNG
+	tokenHex, err := security.RandomHex(16)
 	if err != nil {
 		return nil, err
 	}
@@ -113,8 +113,8 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 		ID:              "ord_" + ordIDHex,
 		TenantID:        in.Project.TenantID,
 		ProjectID:       in.Project.ID,
-		MerchantOrderID: strings.TrimSpace(in.MerchantOrderID),
-		IdempotencyKey:  strings.TrimSpace(in.IdempotencyKey),
+		MerchantOrderID: merchantOrderID,
+		IdempotencyKey:  idempKey,
 		CheckoutToken:   "chk_" + tokenHex,
 		FiatCurrency:    strings.ToUpper(strings.TrimSpace(in.FiatCurrency)),
 		FiatAmount:      in.FiatAmount,
@@ -133,12 +133,22 @@ func (s *Service) CreateOrder(ctx context.Context, in CreateOrderInput) (*domain
 
 	if strings.TrimSpace(in.Chain) == "" || strings.TrimSpace(in.Asset) == "" {
 		if err := s.store.CreateOrder(ctx, o); err != nil {
+			if errors.Is(err, domain.ErrConflict) && idempKey != "" {
+				if existing, gErr := s.store.GetOrderByIdempotencyKey(ctx, in.Project.ID, idempKey); gErr == nil {
+					return existing, nil
+				}
+			}
 			return nil, err
 		}
 		return o, nil
 	}
 
 	if err := s.assignPaymentChannel(ctx, o, baseUSD, in.Chain, in.Asset, true); err != nil {
+		if errors.Is(err, domain.ErrConflict) && idempKey != "" {
+			if existing, gErr := s.store.GetOrderByIdempotencyKey(ctx, in.Project.ID, idempKey); gErr == nil {
+				return existing, nil
+			}
+		}
 		return nil, err
 	}
 	return o, nil
@@ -161,6 +171,7 @@ func (s *Service) SelectPaymentMethod(ctx context.Context, checkoutToken, chainI
 	if err := s.assignPaymentChannel(ctx, o, baseUSD, chainID, asset, false); err != nil {
 		return nil, err
 	}
+	s.hub.Publish(o.CheckoutToken)
 	return o, nil
 }
 
@@ -171,6 +182,9 @@ func (s *Service) assignPaymentChannel(ctx context.Context, o *domain.Order, bas
 	}
 	if !cm.IsEnabled || !tm.IsEnabled {
 		return fmt.Errorf("%w: %s %s is currently disabled", domain.ErrInvalidInput, cm.ID, tm.Symbol)
+	}
+	if tm.Decimals < 4 {
+		return fmt.Errorf("%w: token %s decimals (%d) too small for 4-decimal fingerprint", domain.ErrInvalidInput, tm.Symbol, tm.Decimals)
 	}
 	if s.activeChainChecker != nil && !s.activeChainChecker(cm.ID) {
 		return fmt.Errorf("%w: chain %s scanner is not enabled on this server", domain.ErrInvalidInput, cm.ID)
@@ -184,8 +198,6 @@ func (s *Service) assignPaymentChannel(ctx context.Context, o *domain.Order, bas
 		return fmt.Errorf("%w: no enabled wallet configured for %s %s", domain.ErrNotFound, cm.ID, tm.Symbol)
 	}
 
-	// Round-robin across enabled wallets so multiple wallets distribute load and expand the fingerprint pool.
-	// If the chosen wallet's fingerprint pool is exhausted, automatically fail over to the remaining wallets.
 	startIdx := int((s.walletSeq.Add(1) - 1) % uint64(len(wallets)))
 	for offset := 0; offset < len(wallets); offset++ {
 		w := wallets[(startIdx+offset)%len(wallets)]
@@ -210,20 +222,23 @@ func (s *Service) tryAssignWallet(
 	w *domain.WalletAddress,
 	isCreate bool,
 ) error {
-	lockKey := fmt.Sprintf("fp:%s:%s:%s", cm.ID, tm.Symbol, w.Address)
+	// Normalize address BEFORE constructing the lock key to prevent EVM case-mismatch races.
+	receiveAddr := w.Address
+	if norm, normErr := chain.NormalizeAddress(cm.ID, w.Address); normErr == nil {
+		receiveAddr = norm
+	}
+
+	lockKey := fmt.Sprintf("fp:%s:%s:%s", cm.ID, tm.Symbol, receiveAddr)
 	release, err := s.locker.Acquire(ctx, lockKey, 10*time.Second)
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	receiveAddr := w.Address
-	if norm, normErr := chain.NormalizeAddress(cm.ID, w.Address); normErr == nil {
-		receiveAddr = norm
-	}
-
-	// Retry up to 5 times if DB partial unique index catches a rare collision
 	for attempt := 0; attempt < 5; attempt++ {
+		if !isCreate && time.Now().UTC().After(o.ExpiresAt) {
+			return fmt.Errorf("%w: order expired", domain.ErrInvalidTransition)
+		}
 		activeAmounts, err := s.store.ListActiveExpectedAmounts(ctx, cm.ID, tm.Symbol, receiveAddr)
 		if err != nil {
 			return err
@@ -253,6 +268,17 @@ func (s *Service) tryAssignWallet(
 		}
 		if !errors.Is(err, domain.ErrConflict) {
 			return err
+		}
+		// Distinguish idempotency / merchant_order_id conflict from fingerprint collision.
+		if isCreate {
+			if o.IdempotencyKey != "" {
+				if _, gErr := s.store.GetOrderByIdempotencyKey(ctx, o.ProjectID, o.IdempotencyKey); gErr == nil {
+					return domain.ErrConflict
+				}
+			}
+			if _, gErr := s.store.GetOrderByMerchantOrderID(ctx, o.ProjectID, o.MerchantOrderID); gErr == nil {
+				return domain.ErrConflict
+			}
 		}
 	}
 	return domain.ErrFingerprintExhausted

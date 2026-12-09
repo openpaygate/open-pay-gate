@@ -1,17 +1,14 @@
 package solana
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/big"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
-
-	solanago "github.com/gagliardetto/solana-go"
 
 	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/openpaygate/openpaygate/internal/domain"
@@ -19,13 +16,14 @@ import (
 )
 
 const (
-	solanaMaxTxCacheEntries = 5000
-	solanaMaxPagesPerScan   = 10
-	solanaSigPageLimit      = 50
-	solanaATACacheTTL       = 60 * time.Second
+	solanaSigPageLimit     = 50
+	solanaMaxPagesPerScan  = 10
+	solanaATACacheTTL      = 60 * time.Second
+	solanaMaxTxCacheSize   = 5000
+	solanaMaxATACacheSize  = 2000
 )
 
-type cachedATAs struct {
+type cachedATA struct {
 	accounts  []string
 	fetchedAt time.Time
 }
@@ -35,46 +33,47 @@ type cachedSolTx struct {
 	events []domain.TransferEvent
 }
 
-// Scanner polls Solana JSON-RPC nodes for incoming SPL / Token-2022 stablecoin transfers.
+// Scanner implements domain.ChainScanner for Solana SPL & Token-2022 transfers without solana-go dependency.
 type Scanner struct {
-	meta         chain.ChainMeta
+	rpc          *scanner.RPCClient
 	tokens       []chain.TokenMeta
-	tokensByMint map[solanago.PublicKey]chain.TokenMeta
-	pool         *scanner.RPCPool
-	client       *http.Client
+	tokensByMint map[string]chain.TokenMeta // canonical Base58 mint -> TokenMeta
+	mintsBySym   map[string][32]byte        // mint symbol -> 32-byte mint pubkey
+	txCache      *scanner.LRUCache[string, cachedSolTx]
 
 	mu       sync.Mutex
-	ataCache map[string]cachedATAs  // owner + ":" + mint -> token account pubkeys
-	txCache  map[string]cachedSolTx // signature -> parsed transfer events
+	ataCache map[string]cachedATA
 }
 
 func NewScanner(rpcURLs []string) (*Scanner, error) {
 	meta, ok := chain.GetChain("solana")
 	if !ok {
-		return nil, fmt.Errorf("unsupported chain: solana")
+		return nil, fmt.Errorf("solana chain metadata missing")
 	}
 	tokens := make([]chain.TokenMeta, 0, len(meta.Tokens))
-	tokensByMint := make(map[solanago.PublicKey]chain.TokenMeta, len(meta.Tokens))
+	byMint := make(map[string]chain.TokenMeta, len(meta.Tokens))
+	mintsBySym := make(map[string][32]byte, len(meta.Tokens))
 	for _, tm := range meta.Tokens {
-		if !tm.IsEnabled {
+		if !tm.IsEnabled || tm.ContractAddress == "" {
 			continue
 		}
-		mintPK, err := solanago.PublicKeyFromBase58(strings.TrimSpace(tm.ContractAddress))
+		pk, err := chain.ParseSolanaPubkey(tm.ContractAddress)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("invalid solana mint %s for %s: %w", tm.ContractAddress, tm.Symbol, err)
 		}
-		tm.ContractAddress = mintPK.String()
+		normMint := chain.FormatSolanaPubkey(pk)
+		tm.ContractAddress = normMint
 		tokens = append(tokens, tm)
-		tokensByMint[mintPK] = tm
+		byMint[normMint] = tm
+		mintsBySym[tm.Symbol] = pk
 	}
 	return &Scanner{
-		meta:         meta,
+		rpc:          scanner.NewRPCClient(rpcURLs, 15*time.Second, nil),
 		tokens:       tokens,
-		tokensByMint: tokensByMint,
-		pool:         scanner.NewRPCPool(rpcURLs),
-		client:       &http.Client{Timeout: 15 * time.Second},
-		ataCache:     make(map[string]cachedATAs),
-		txCache:      make(map[string]cachedSolTx),
+		tokensByMint: byMint,
+		mintsBySym:   mintsBySym,
+		txCache:      scanner.NewLRUCache[string, cachedSolTx](solanaMaxTxCacheSize),
+		ataCache:     make(map[string]cachedATA),
 	}, nil
 }
 
@@ -82,73 +81,62 @@ func (s *Scanner) ChainID() string { return "solana" }
 
 func (s *Scanner) GetLatestBlock(ctx context.Context) (uint64, error) {
 	var slot uint64
-	if err := s.rpcCall(ctx, "getSlot", []any{
-		map[string]any{"commitment": "confirmed"},
-	}, &slot); err != nil {
-		return 0, err
-	}
-	return slot, nil
+	err := s.rpc.CallJSONRPC(ctx, "getSlot", []any{map[string]string{"commitment": "confirmed"}}, &slot)
+	return slot, err
 }
 
-// ScanBlockRange inspects incoming SPL token transfers for watched merchant owner addresses
-// within [fromBlock, toBlock] (Solana slots).
-//
-// For each watched owner address, it queries both the owner's existing SPL token accounts
-// (via getTokenAccountsByOwner, cached briefly) and the owner pubkey itself (which catches
-// first-time ATA creation + transfer transactions), then extracts exact net credit deltas
-// from preTokenBalances / postTokenBalances.
-func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64, watchAddresses []string) ([]domain.TransferEvent, error) {
+func (s *Scanner) ScanBlockRange(ctx context.Context, fromSlot, toSlot uint64, watchAddresses []string) ([]domain.TransferEvent, error) {
 	if len(watchAddresses) == 0 || len(s.tokens) == 0 {
 		return nil, nil
 	}
 
-	watchSet := make(map[solanago.PublicKey]struct{}, len(watchAddresses))
-	queryAddrSet := make(map[solanago.PublicKey]struct{}, len(watchAddresses)*(len(s.tokens)+1))
-	queryAddrs := make([]string, 0, len(watchAddresses)*(len(s.tokens)+1))
-
-	addQueryAddr := func(raw string) {
-		pk, err := solanago.PublicKeyFromBase58(strings.TrimSpace(raw))
-		if err != nil {
-			return
-		}
-		if _, exists := queryAddrSet[pk]; !exists {
-			queryAddrSet[pk] = struct{}{}
-			queryAddrs = append(queryAddrs, pk.String())
+	watchSet := make(map[string]struct{}, len(watchAddresses))
+	querySet := make(map[string]struct{}, len(watchAddresses)*3)
+	queryAddrs := make([]string, 0, len(watchAddresses)*3)
+	addQueryAddr := func(addr string) {
+		if _, exists := querySet[addr]; !exists {
+			querySet[addr] = struct{}{}
+			queryAddrs = append(queryAddrs, addr)
 		}
 	}
 
 	for _, rawOwner := range watchAddresses {
-		ownerPK, err := solanago.PublicKeyFromBase58(strings.TrimSpace(rawOwner))
+		ownerPK, err := chain.ParseSolanaPubkey(rawOwner)
 		if err != nil {
 			continue
 		}
-		owner := ownerPK.String()
-		watchSet[ownerPK] = struct{}{}
-		// Always query the owner pubkey to catch ATA-creation + transfer in the same tx.
-		addQueryAddr(owner)
+		ownerStr := chain.FormatSolanaPubkey(ownerPK)
+		watchSet[ownerStr] = struct{}{}
+		addQueryAddr(ownerStr)
 
 		for _, tm := range s.tokens {
-			accs, err := s.getTokenAccounts(ctx, owner, tm.ContractAddress)
+			// Offline deterministic canonical ATA derivation (SPL + Token-2022) eliminates 60s new-ATA blind window.
+			if mintPK, ok := s.mintsBySym[tm.Symbol]; ok {
+				if ata, err := chain.DeriveSolanaATA(ownerPK, mintPK, chain.SolanaTokenProgramID); err == nil {
+					addQueryAddr(chain.FormatSolanaPubkey(ata))
+				}
+			}
+			// Also discover any non-canonical token accounts via cached RPC lookup.
+			accs, err := s.getTokenAccounts(ctx, ownerStr, tm.ContractAddress)
 			if err != nil {
 				return nil, err
 			}
-			for _, acc := range accs {
-				addQueryAddr(acc)
+			for _, a := range accs {
+				addQueryAddr(a)
 			}
 		}
 	}
 
-	// Collect unique candidate signatures within [fromBlock, toBlock].
-	seenSig := make(map[string]struct{})
+	sigSet := make(map[string]struct{})
 	var candidateSigs []string
 	for _, addr := range queryAddrs {
-		sigs, err := s.collectSignaturesInRange(ctx, addr, fromBlock, toBlock)
+		sigs, err := s.collectSignaturesInRange(ctx, addr, fromSlot, toSlot)
 		if err != nil {
 			return nil, err
 		}
 		for _, sig := range sigs {
-			if _, ok := seenSig[sig]; !ok {
-				seenSig[sig] = struct{}{}
+			if _, seen := sigSet[sig]; !seen {
+				sigSet[sig] = struct{}{}
 				candidateSigs = append(candidateSigs, sig)
 			}
 		}
@@ -156,24 +144,25 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 
 	var out []domain.TransferEvent
 	for _, sig := range candidateSigs {
-		cached, ok := s.getCachedTx(sig)
+		parsed, ok := s.txCache.Get(sig)
 		if !ok {
-			parsed, err := s.fetchAndParseTx(ctx, sig)
+			var found bool
+			var err error
+			parsed, found, err = s.fetchAndParseTx(ctx, sig)
 			if err != nil {
 				return nil, err
 			}
-			cached = parsed
-			s.cacheTx(sig, cached)
-		}
-		if cached.slot < fromBlock || cached.slot > toBlock {
-			continue
-		}
-		for _, ev := range cached.events {
-			toPK, err := solanago.PublicKeyFromBase58(ev.ToAddress)
-			if err != nil {
+			if !found {
+				// Do NOT negative-cache unindexed null transactions!
 				continue
 			}
-			if _, watched := watchSet[toPK]; watched {
+			s.txCache.Put(sig, parsed)
+		}
+		if parsed.slot < fromSlot || parsed.slot > toSlot {
+			continue
+		}
+		for _, ev := range parsed.events {
+			if _, watched := watchSet[ev.ToAddress]; watched {
 				out = append(out, ev)
 			}
 		}
@@ -189,29 +178,26 @@ func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, strin
 			ConfirmationStatus string `json:"confirmationStatus"`
 		} `json:"value"`
 	}
-	if err := s.rpcCall(ctx, "getSignatureStatuses", []any{
+	err := s.rpc.CallJSONRPC(ctx, "getSignatureStatuses", []any{
 		[]string{txHash},
-		map[string]any{"searchTransactionHistory": true},
-	}, &resp); err != nil {
+		map[string]bool{"searchTransactionHistory": true},
+	}, &resp)
+	if err != nil {
 		return 0, "", false, err
 	}
 	if len(resp.Value) == 0 || resp.Value[0] == nil {
 		return 0, "", true, nil
 	}
 	st := resp.Value[0]
-	if st.Err != nil || st.Slot == 0 {
-		return st.Slot, "", true, nil
-	}
-	return st.Slot, "", false, nil
+	return st.Slot, "", st.Err != nil, nil
 }
 
 func (s *Scanner) getTokenAccounts(ctx context.Context, owner, mint string) ([]string, error) {
 	key := owner + ":" + mint
 	now := time.Now()
-
 	s.mu.Lock()
-	if entry, ok := s.ataCache[key]; ok && now.Sub(entry.fetchedAt) < solanaATACacheTTL {
-		accs := append([]string(nil), entry.accounts...)
+	if cached, ok := s.ataCache[key]; ok && now.Sub(cached.fetchedAt) < solanaATACacheTTL {
+		accs := cached.accounts
 		s.mu.Unlock()
 		return accs, nil
 	}
@@ -222,28 +208,27 @@ func (s *Scanner) getTokenAccounts(ctx context.Context, owner, mint string) ([]s
 			Pubkey string `json:"pubkey"`
 		} `json:"value"`
 	}
-	if err := s.rpcCall(ctx, "getTokenAccountsByOwner", []any{
+	err := s.rpc.CallJSONRPC(ctx, "getTokenAccountsByOwner", []any{
 		owner,
-		map[string]any{"mint": mint},
-		map[string]any{"encoding": "base64", "commitment": "confirmed"},
-	}, &resp); err != nil {
+		map[string]string{"mint": mint},
+		map[string]string{"encoding": "jsonParsed", "commitment": "confirmed"},
+	}, &resp)
+	if err != nil {
 		return nil, err
 	}
-
 	accs := make([]string, 0, len(resp.Value))
 	for _, v := range resp.Value {
-		if pk := strings.TrimSpace(v.Pubkey); pk != "" {
-			accs = append(accs, pk)
+		if pk, err := chain.ParseSolanaPubkey(v.Pubkey); err == nil {
+			accs = append(accs, chain.FormatSolanaPubkey(pk))
 		}
 	}
 
 	s.mu.Lock()
-	if len(s.ataCache) >= solanaMaxTxCacheEntries {
-		s.ataCache = make(map[string]cachedATAs, 128)
+	if len(s.ataCache) >= solanaMaxATACacheSize {
+		clear(s.ataCache)
 	}
-	s.ataCache[key] = cachedATAs{accounts: accs, fetchedAt: now}
+	s.ataCache[key] = cachedATA{accounts: accs, fetchedAt: now}
 	s.mu.Unlock()
-
 	return accs, nil
 }
 
@@ -253,40 +238,39 @@ func (s *Scanner) collectSignaturesInRange(ctx context.Context, addr string, fro
 		before string
 	)
 	for page := 0; page < solanaMaxPagesPerScan; page++ {
-		opts := map[string]any{
-			"limit":      solanaSigPageLimit,
-			"commitment": "confirmed",
-		}
+		opts := map[string]any{"limit": solanaSigPageLimit, "commitment": "confirmed"}
 		if before != "" {
 			opts["before"] = before
 		}
-		var entries []struct {
+		var items []struct {
 			Signature string `json:"signature"`
 			Slot      uint64 `json:"slot"`
 			Err       any    `json:"err"`
 		}
-		if err := s.rpcCall(ctx, "getSignaturesForAddress", []any{addr, opts}, &entries); err != nil {
+		if err := s.rpc.CallJSONRPC(ctx, "getSignaturesForAddress", []any{addr, opts}, &items); err != nil {
 			return nil, err
 		}
-		if len(entries) == 0 {
+		if len(items) == 0 {
 			break
 		}
-
-		reachedBeforeRange := false
-		for _, e := range entries {
-			if e.Slot < fromSlot {
-				reachedBeforeRange = true
+		reachedBeforeFrom := false
+		for _, it := range items {
+			if it.Slot < fromSlot {
+				reachedBeforeFrom = true
 				break
 			}
-			if e.Slot > toSlot || e.Err != nil || e.Signature == "" {
+			if it.Slot > toSlot || it.Err != nil {
 				continue
 			}
-			out = append(out, e.Signature)
+			out = append(out, it.Signature)
 		}
-		if reachedBeforeRange || len(entries) < solanaSigPageLimit {
+		if reachedBeforeFrom || len(items) < solanaSigPageLimit {
 			break
 		}
-		before = entries[len(entries)-1].Signature
+		if page == solanaMaxPagesPerScan-1 {
+			slog.Warn("solana signature pagination hit page cap before fromSlot", "addr", addr, "from_slot", fromSlot, "to_slot", toSlot)
+		}
+		before = items[len(items)-1].Signature
 	}
 	return out, nil
 }
@@ -301,8 +285,20 @@ type solTokenBalance struct {
 	} `json:"uiTokenAmount"`
 }
 
-func (s *Scanner) fetchAndParseTx(ctx context.Context, sig string) (cachedSolTx, error) {
-	var tx *struct {
+func (s *Scanner) fetchAndParseTx(ctx context.Context, sig string) (cachedSolTx, bool, error) {
+	var raw json.RawMessage
+	err := s.rpc.CallJSONRPC(ctx, "getTransaction", []any{
+		sig,
+		map[string]any{"encoding": "jsonParsed", "commitment": "confirmed", "maxSupportedTransactionVersion": 0},
+	}, &raw)
+	if err != nil {
+		return cachedSolTx{}, false, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return cachedSolTx{}, false, nil
+	}
+
+	var tx struct {
 		Slot        uint64 `json:"slot"`
 		BlockTime   *int64 `json:"blockTime"`
 		Transaction struct {
@@ -316,21 +312,14 @@ func (s *Scanner) fetchAndParseTx(ctx context.Context, sig string) (cachedSolTx,
 			PostTokenBalances []solTokenBalance `json:"postTokenBalances"`
 		} `json:"meta"`
 	}
-	if err := s.rpcCall(ctx, "getTransaction", []any{
-		sig,
-		map[string]any{
-			"encoding":                       "jsonParsed",
-			"maxSupportedTransactionVersion": 0,
-			"commitment":                     "confirmed",
-		},
-	}, &tx); err != nil {
-		return cachedSolTx{}, err
+	if err := json.Unmarshal(raw, &tx); err != nil {
+		return cachedSolTx{}, false, fmt.Errorf("decode solana tx %s: %w", sig, err)
 	}
-	if tx == nil || tx.Meta == nil || tx.Meta.Err != nil {
-		return cachedSolTx{}, nil
+	if tx.Meta == nil || tx.Meta.Err != nil {
+		return cachedSolTx{slot: tx.Slot}, true, nil
 	}
 
-	var blockTime int64
+	blockTime := time.Now().UTC().Unix()
 	if tx.BlockTime != nil {
 		blockTime = *tx.BlockTime
 	}
@@ -342,104 +331,119 @@ func (s *Scanner) fetchAndParseTx(ctx context.Context, sig string) (cachedSolTx,
 	}
 	preMap := make(map[balKey]solTokenBalance, len(tx.Meta.PreTokenBalances))
 	for _, b := range tx.Meta.PreTokenBalances {
-		preMap[balKey{accountIndex: b.AccountIndex, mint: b.Mint}] = b
+		preMap[balKey{b.AccountIndex, b.Mint}] = b
 	}
 
-	// Track net debited owners per mint for best-effort FromAddress attribution.
+	// Aggregate net delta per (owner, mint) so internal self-transfers between two ATAs of the same owner
+	// produce 0 net inflow and cannot spoof external payment.
+	type ownerMint struct{ owner, mint string }
+	netByOwner := make(map[ownerMint]*big.Int)
+	firstIdxByOwner := make(map[ownerMint]uint32)
 	debitOwnerByMint := make(map[string]string)
+
+	addDelta := func(owner, mint string, idx uint32, delta *big.Int) {
+		if owner == "" || delta == nil || delta.Sign() == 0 {
+			return
+		}
+		pk, err := chain.ParseSolanaPubkey(owner)
+		if err != nil {
+			return
+		}
+		normOwner := chain.FormatSolanaPubkey(pk)
+		k := ownerMint{normOwner, mint}
+		if cur, ok := netByOwner[k]; ok {
+			cur.Add(cur, delta)
+		} else {
+			netByOwner[k] = new(big.Int).Set(delta)
+			firstIdxByOwner[k] = idx
+		}
+	}
+
 	postSeen := make(map[balKey]struct{}, len(tx.Meta.PostTokenBalances))
 	for _, post := range tx.Meta.PostTokenBalances {
-		k := balKey{accountIndex: post.AccountIndex, mint: post.Mint}
+		if mintPK, err := chain.ParseSolanaPubkey(post.Mint); err == nil {
+			if tm, ok := s.tokensByMint[chain.FormatSolanaPubkey(mintPK)]; ok && post.UITokenAmount.Decimals != tm.Decimals {
+				slog.Warn("solana token decimals mismatch", "mint", post.Mint, "chain_decimals", post.UITokenAmount.Decimals, "config_decimals", tm.Decimals)
+				continue
+			}
+		}
+		k := balKey{post.AccountIndex, post.Mint}
 		postSeen[k] = struct{}{}
 		pre := preMap[k]
 		delta := subRawAmounts(post.UITokenAmount.Amount, pre.UITokenAmount.Amount)
-		if delta != nil && delta.Sign() < 0 {
-			owner := post.Owner
-			if owner == "" {
-				owner = pre.Owner
-			}
-			if owner != "" && debitOwnerByMint[post.Mint] == "" {
-				debitOwnerByMint[post.Mint] = owner
-			}
+		owner := strings.TrimSpace(post.Owner)
+		if owner == "" {
+			owner = strings.TrimSpace(pre.Owner)
 		}
+		addDelta(owner, post.Mint, post.AccountIndex, delta)
 	}
-	// Also check token accounts that were closed/emptied (present in pre but absent in post).
 	for k, pre := range preMap {
 		if _, ok := postSeen[k]; ok {
 			continue
 		}
-		if preAmt := parseBigInt(pre.UITokenAmount.Amount); preAmt.Sign() > 0 && pre.Owner != "" && debitOwnerByMint[pre.Mint] == "" {
-			debitOwnerByMint[pre.Mint] = pre.Owner
+		if preAmt, ok := parseBigInt(pre.UITokenAmount.Amount); ok && preAmt.Sign() > 0 {
+			addDelta(strings.TrimSpace(pre.Owner), pre.Mint, pre.AccountIndex, new(big.Int).Neg(preAmt))
+		}
+	}
+
+	for om, net := range netByOwner {
+		if net.Sign() < 0 && debitOwnerByMint[om.mint] == "" {
+			debitOwnerByMint[om.mint] = om.owner
 		}
 	}
 
 	var events []domain.TransferEvent
-	for _, post := range tx.Meta.PostTokenBalances {
-		mintPK, err := solanago.PublicKeyFromBase58(strings.TrimSpace(post.Mint))
+	for om, net := range netByOwner {
+		if net.Sign() <= 0 {
+			continue
+		}
+		mintPK, err := chain.ParseSolanaPubkey(om.mint)
 		if err != nil {
 			continue
 		}
-		tm, ok := s.tokensByMint[mintPK]
+		tm, ok := s.tokensByMint[chain.FormatSolanaPubkey(mintPK)]
 		if !ok {
 			continue
 		}
-		k := balKey{accountIndex: post.AccountIndex, mint: post.Mint}
-		pre := preMap[k]
-		delta := subRawAmounts(post.UITokenAmount.Amount, pre.UITokenAmount.Amount)
-		if delta == nil || delta.Sign() <= 0 {
-			continue
-		}
-		toRaw := strings.TrimSpace(post.Owner)
-		if toRaw == "" {
-			toRaw = strings.TrimSpace(pre.Owner)
-		}
-		toPK, err := solanago.PublicKeyFromBase58(toRaw)
-		if err != nil {
-			continue
-		}
-		toOwner := toPK.String()
-		fromOwner := debitOwnerByMint[post.Mint]
-		if fromOwner == "" || fromOwner == toOwner {
+		fromOwner := debitOwnerByMint[om.mint]
+		if fromOwner == "" || fromOwner == om.owner {
 			fromOwner = feePayer
 		}
-		if fromPK, err := solanago.PublicKeyFromBase58(strings.TrimSpace(fromOwner)); err == nil {
-			fromOwner = fromPK.String()
+		if fromPK, err := chain.ParseSolanaPubkey(fromOwner); err == nil {
+			fromOwner = chain.FormatSolanaPubkey(fromPK)
 		}
-
 		events = append(events, domain.TransferEvent{
 			Chain:       "solana",
 			Asset:       tm.Symbol,
 			TxHash:      sig,
-			LogIndex:    post.AccountIndex,
+			LogIndex:    firstIdxByOwner[om],
 			BlockNumber: tx.Slot,
 			BlockHash:   "",
 			FromAddress: fromOwner,
-			ToAddress:   toOwner,
-			AmountRaw:   delta.String(),
+			ToAddress:   om.owner,
+			AmountRaw:   net.String(),
 			Decimals:    tm.Decimals,
 			Timestamp:   blockTime,
 		})
 	}
-
-	return cachedSolTx{
-		slot:   tx.Slot,
-		events: events,
-	}, nil
+	return cachedSolTx{slot: tx.Slot, events: events}, true, nil
 }
 
-func parseBigInt(s string) *big.Int {
-	n := new(big.Int)
+func parseBigInt(s string) (*big.Int, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return n
+		return big.NewInt(0), true
 	}
-	n.SetString(s, 10)
-	return n
+	v, ok := new(big.Int).SetString(s, 10)
+	return v, ok
 }
 
-func subRawAmounts(postRaw, preRaw string) *big.Int {
-	post := parseBigInt(postRaw)
-	pre := parseBigInt(preRaw)
+func subRawAmounts(postStr, preStr string) *big.Int {
+	post, ok1 := parseBigInt(postStr)
+	pre, ok2 := parseBigInt(preStr)
+	if !ok1 || !ok2 {
+		return nil
+	}
 	return new(big.Int).Sub(post, pre)
 }
 
@@ -455,75 +459,7 @@ func extractFirstPubkey(keys []json.RawMessage) string {
 		Pubkey string `json:"pubkey"`
 	}
 	if err := json.Unmarshal(keys[0], &obj); err == nil {
-		return strings.TrimSpace(obj.Pubkey)
+		return obj.Pubkey
 	}
 	return ""
-}
-
-func (s *Scanner) getCachedTx(sig string) (cachedSolTx, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v, ok := s.txCache[sig]
-	return v, ok
-}
-
-func (s *Scanner) cacheTx(sig string, v cachedSolTx) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.txCache) >= solanaMaxTxCacheEntries {
-		s.txCache = make(map[string]cachedSolTx, 256)
-	}
-	s.txCache[sig] = v
-}
-
-func (s *Scanner) rpcCall(ctx context.Context, method string, params []any, out any) error {
-	endpoint, err := s.pool.Pick()
-	if err != nil {
-		return err
-	}
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  method,
-		"params":  params,
-	})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		s.pool.ReportFailure(endpoint)
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		s.pool.ReportFailure(endpoint)
-		return fmt.Errorf("solana RPC %s status %d", method, resp.StatusCode)
-	}
-	var rpcResp struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
-		s.pool.ReportFailure(endpoint)
-		return err
-	}
-	if rpcResp.Error != nil {
-		s.pool.ReportFailure(endpoint)
-		return fmt.Errorf("solana RPC %s error %d: %s", method, rpcResp.Error.Code, rpcResp.Error.Message)
-	}
-	s.pool.ReportSuccess(endpoint)
-	if out == nil || len(rpcResp.Result) == 0 || string(rpcResp.Result) == "null" {
-		return nil
-	}
-	return json.Unmarshal(rpcResp.Result, out)
 }

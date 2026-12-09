@@ -82,8 +82,11 @@ var allowedTransitions = map[OrderStatus]map[OrderStatus]struct{}{
 		OrderStatusPending:   {}, // reorg rollback
 	},
 	OrderStatusUnderpaid: {
-		OrderStatusPaid:    {}, // manual confirm or top-up in xpub mode
-		OrderStatusExpired: {},
+		OrderStatusConfirming: {}, // top-up transfer detected and awaiting confirmations
+		OrderStatusPaid:       {}, // manual confirm or top-up settled
+		OrderStatusOverpaid:   {}, // top-up exceeds expected amount
+		OrderStatusPending:    {}, // reorg rollback
+		OrderStatusExpired:    {},
 	},
 	OrderStatusExpired: {
 		OrderStatusPaid: {}, // grace-period late payment confirmation / manual bind

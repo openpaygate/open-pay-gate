@@ -10,7 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"time"
@@ -219,7 +219,6 @@ func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
 
 	r.Get("/runtime", h.handleRuntime)
-	r.Post("/admin-login", h.handleDemoAdminLogin)
 	r.Get("/webhook-events/{order_id}", h.handleGetWebhookEvents)
 
 	if h.opts.WebhookReceiverEnabled {
@@ -227,11 +226,12 @@ func (h *Handler) Routes() chi.Router {
 		r.Get("/mock-webhook", h.handleMockWebhookHTTP)
 	}
 
-	// Rate-limited sandbox mutation endpoints
+	// Rate-limited sandbox mutation endpoints (includes demo admin-login to prevent session table flooding).
 	r.Group(func(r chi.Router) {
 		if h.opts.DemoActionRateLimitFunc != nil {
 			r.Use(h.opts.DemoActionRateLimitFunc)
 		}
+		r.Post("/admin-login", h.handleDemoAdminLogin)
 		r.Post("/orders", h.handleCreateDemoOrder)
 		r.Post("/easypay-url", h.handleCreateEasyPayURL)
 		r.Post("/pay", h.handleDemoPay)
@@ -242,9 +242,13 @@ func (h *Handler) Routes() chi.Router {
 }
 
 func (h *Handler) handleRuntime(w http.ResponseWriter, r *http.Request) {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	ramMiB := math.Round(float64(ms.Alloc)/(1024*1024)*10) / 10
+	// Lock-free runtime/metrics instead of runtime.ReadMemStats (eliminates STW GC pause).
+	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(samples)
+	var ramMiB float64
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		ramMiB = math.Round(float64(samples[0].Value.Uint64())/(1024*1024)*10) / 10
+	}
 
 	nextReset := nextResetBoundary(time.Now().UTC(), h.opts.ResetHours)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -493,51 +497,19 @@ func (h *Handler) handleDemoPay(w http.ResponseWriter, r *http.Request) {
 		tokenKey = "bsc_usdc"
 	}
 
-	payload, _ := json.Marshal(map[string]string{
-		"token":  tokenKey,
-		"to":     o.ReceiveAddress,
-		"amount": amount.String(),
+	faucetOut, status, err := h.postFaucet(r.Context(), "/api/transfer", map[string]string{
+		"token": tokenKey, "to": o.ReceiveAddress, "amount": amount.String(),
 	})
-
-	faucetReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.opts.FaucetURL+"/api/transfer", bytes.NewReader(payload))
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, status, err.Error())
 		return
 	}
-	faucetReq.Header.Set("Content-Type", "application/json")
-	resp, err := h.httpClient.Do(faucetReq)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "sandbox faucet unavailable: "+err.Error())
-		return
-	}
-	defer resp.Body.Close()
-
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	if resp.StatusCode >= 300 {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("faucet error (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw))))
-		return
-	}
-
-	var faucetOut map[string]any
-	_ = json.Unmarshal(raw, &faucetOut)
-
 	if autoMineBlocks > 0 {
-		mineURL := fmt.Sprintf("%s/api/mine?blocks=%d", h.opts.FaucetURL, autoMineBlocks)
-		if mReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, mineURL, nil); err == nil {
-			if mResp, err := h.httpClient.Do(mReq); err == nil {
-				_, _ = io.Copy(io.Discard, io.LimitReader(mResp.Body, 4096))
-				_ = mResp.Body.Close()
-			}
-		}
+		_, _, _ = h.postFaucet(r.Context(), fmt.Sprintf("/api/mine?blocks=%d", autoMineBlocks), nil)
 	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"order_id":     o.ID,
-		"mode":         mode,
-		"sent_amount":  amount.String(),
-		"mined_blocks": autoMineBlocks,
-		"tx_hash":      faucetOut["tx_hash"],
-		"block_number": faucetOut["block_number"],
+		"order_id": o.ID, "mode": mode, "sent_amount": amount.String(),
+		"mined_blocks": autoMineBlocks, "tx_hash": faucetOut["tx_hash"], "block_number": faucetOut["block_number"],
 	})
 }
 
@@ -545,18 +517,35 @@ func (h *Handler) handleDemoReorg(w http.ResponseWriter, r *http.Request) {
 	h.reorgMu.Lock()
 	defer h.reorgMu.Unlock()
 
-	fReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, h.opts.FaucetURL+"/api/reorg", nil)
+	out, status, err := h.postFaucet(r.Context(), "/api/reorg", nil)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, status, err.Error())
 		return
 	}
-	resp, err := h.httpClient.Do(fReq)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"reverted_tx": out["reverted_tx"], "block_number": out["block_number"],
+		"message": "Chain reorg triggered via evm_revert. Scanner will detect dropped tx on next poll (~4s).",
+	})
+}
+
+func (h *Handler) postFaucet(ctx context.Context, path string, body any) (map[string]any, int, error) {
+	var rdr io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.opts.FaucetURL+path, rdr)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "sandbox faucet unavailable: "+err.Error())
-		return
+		return nil, http.StatusInternalServerError, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return nil, http.StatusBadGateway, fmt.Errorf("sandbox faucet unavailable: %w", err)
 	}
 	defer resp.Body.Close()
-
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 300 {
 		var errBody map[string]string
@@ -565,17 +554,11 @@ func (h *Handler) handleDemoReorg(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			msg = strings.TrimSpace(string(raw))
 		}
-		writeErr(w, resp.StatusCode, msg)
-		return
+		return nil, resp.StatusCode, fmt.Errorf("%s", msg)
 	}
-
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"reverted_tx":  out["reverted_tx"],
-		"block_number": out["block_number"],
-		"message":      "Chain reorg triggered via evm_revert. Scanner will detect dropped tx on next poll (~4s).",
-	})
+	return out, http.StatusOK, nil
 }
 
 // HandleInternalWebhook processes signed webhook / EasyPay callbacks directly in-process

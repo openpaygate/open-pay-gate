@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 
-	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/shopspring/decimal"
 
 	"github.com/openpaygate/openpaygate/internal/domain"
 )
 
 func (q *repo) GetOrderByMerchantOrderID(ctx context.Context, projectID, merchantOrderID string) (*domain.Order, error) {
-	return q.scanOrder(q.r.QueryRowContext(ctx, selectOrderSQL+` WHERE project_id = ? AND merchant_order_id = ?`, projectID, merchantOrderID))
+	return scanOrder(q.r.QueryRowContext(ctx, selectOrderSQL+` WHERE project_id = ? AND merchant_order_id = ?`, projectID, merchantOrderID))
 }
 
 func (q *repo) ListOrders(ctx context.Context, tenantID string, limit int) ([]*domain.Order, error) {
@@ -22,15 +21,17 @@ func (q *repo) ListOrders(ctx context.Context, tenantID string, limit int) ([]*d
 	return items, err
 }
 
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 func (q *repo) ListOrdersFiltered(ctx context.Context, tenantID string, filter domain.OrderFilter) ([]*domain.Order, int, error) {
 	limit := filter.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	where := []string{"tenant_id = ?"}
 	args := []any{tenantID}
@@ -39,8 +40,8 @@ func (q *repo) ListOrdersFiltered(ctx context.Context, tenantID string, filter d
 		args = append(args, st)
 	}
 	if search := strings.TrimSpace(filter.Query); search != "" {
-		like := "%" + search + "%"
-		where = append(where, "(id LIKE ? OR merchant_order_id LIKE ? OR receive_address LIKE ?)")
+		like := "%" + escapeLike(search) + "%"
+		where = append(where, "(id LIKE ? ESCAPE '\\' OR merchant_order_id LIKE ? ESCAPE '\\' OR receive_address LIKE ? ESCAPE '\\')")
 		args = append(args, like, like, like)
 	}
 	whereClause := " WHERE " + strings.Join(where, " AND ")
@@ -55,134 +56,86 @@ func (q *repo) ListOrdersFiltered(ctx context.Context, tenantID string, filter d
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-
-	var out []*domain.Order
-	for rows.Next() {
-		o, err := scanOrderRows(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		out = append(out, o)
-	}
-	return out, total, rows.Err()
+	out, err := collectRows(rows, scanOrder)
+	return out, total, err
 }
 
-func isHexEVMAddress(addr string) bool {
-	return ethcommon.IsHexAddress(addr)
-}
-
-func (q *repo) ListActiveExpectedAmounts(ctx context.Context, chain, asset, receiveAddress string) ([]decimal.Decimal, error) {
-	addrCond := "receive_address = ?"
-	if isHexEVMAddress(receiveAddress) {
-		addrCond = "LOWER(receive_address) = LOWER(?)"
-	}
+// ListActiveExpectedAmounts reserves fingerprints across all active, underpaid, and grace-period expired orders.
+func (q *repo) ListActiveExpectedAmounts(ctx context.Context, ch, asset, receiveAddress string) ([]decimal.Decimal, error) {
+	addr := canonicalAddr(receiveAddress)
 	rows, err := q.r.QueryContext(ctx, `
 		SELECT expected_amount
 		FROM orders
-		WHERE chain = ? AND asset = ? AND `+addrCond+`
-		  AND status IN ('pending', 'detected', 'confirming')
+		WHERE chain = ? AND asset = ? AND receive_address = ?
+		  AND (status IN ('pending', 'detected', 'confirming', 'underpaid')
+		       OR (status = 'expired' AND grace_until >= ?))
 		  AND expected_amount IS NOT NULL AND expected_amount != ''`,
-		chain, asset, receiveAddress,
+		ch, asset, addr, time.Now().UTC(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []decimal.Decimal
-	for rows.Next() {
+	return collectRows(rows, func(rs rowScanner) (decimal.Decimal, error) {
 		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
+		if err := rs.Scan(&s); err != nil {
+			return decimal.Zero, err
 		}
-		d, err := decimal.NewFromString(s)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+		return decimal.NewFromString(s)
+	})
 }
 
 // FindMatchingOrderForTransfer finds an active or grace-period order matching (chain, asset, receive_address, amount).
-func (q *repo) FindMatchingOrderForTransfer(ctx context.Context, chain, asset, receiveAddress string, amount decimal.Decimal, now time.Time) (*domain.Order, error) {
-	addrCond := "receive_address = ?"
-	if isHexEVMAddress(receiveAddress) {
-		addrCond = "LOWER(receive_address) = LOWER(?)"
-	}
+// Uses canonical indexed address matching (zero LOWER() full table scan).
+func (q *repo) FindMatchingOrderForTransfer(ctx context.Context, ch, asset, receiveAddress string, amount decimal.Decimal, now time.Time) (*domain.Order, error) {
+	addr := canonicalAddr(receiveAddress)
 	rows, err := q.r.QueryContext(ctx, selectOrderSQL+`
-		WHERE chain = ? AND asset = ? AND `+addrCond+`
+		WHERE chain = ? AND asset = ? AND receive_address = ?
 		  AND (status IN ('pending', 'detected', 'confirming', 'underpaid')
 		       OR (status = 'expired' AND grace_until >= ?))
 		ORDER BY created_at ASC`,
-		chain, asset, receiveAddress, now.UTC(),
+		ch, asset, addr, now.UTC(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		o, err := scanOrderRows(rows)
-		if err != nil {
-			return nil, err
-		}
+	candidates, err := collectRows(rows, scanOrder)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range candidates {
 		if o.ExpectedAmount.Equal(amount) {
 			return o, nil
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	return nil, domain.ErrNotFound
 }
 
+// ExpireOverdueOrders atomically expires up to 200 overdue orders in a single UPDATE ... RETURNING statement.
 func (q *repo) ExpireOverdueOrders(ctx context.Context, now time.Time) ([]*domain.Order, error) {
-	rows, err := q.r.QueryContext(ctx, selectOrderSQL+`
-		WHERE status IN ('created', 'pending') AND expires_at <= ?
-		ORDER BY expires_at ASC LIMIT 200`, now.UTC(),
+	ts := now.UTC()
+	rows, err := q.w.QueryContext(ctx, `
+		UPDATE orders
+		SET status = 'expired', updated_at = ?, version = version + 1
+		WHERE id IN (
+			SELECT id FROM orders
+			WHERE status IN ('created', 'pending') AND expires_at <= ?
+			ORDER BY expires_at ASC LIMIT 200
+		)
+		RETURNING `+orderCols,
+		ts, ts,
 	)
 	if err != nil {
 		return nil, err
 	}
-	var overdue []*domain.Order
-	for rows.Next() {
-		o, err := scanOrderRows(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		overdue = append(overdue, o)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-
-	expired := make([]*domain.Order, 0, len(overdue))
-	for _, o := range overdue {
-		if err := o.Transition(domain.OrderStatusExpired, now); err != nil {
-			continue
-		}
-		if err := q.UpdateOrderWithVersion(ctx, o); err != nil {
-			if errors.Is(err, domain.ErrOptimisticLock) {
-				continue
-			}
-			return nil, err
-		}
-		expired = append(expired, o)
-	}
-	return expired, nil
+	return collectRows(rows, scanOrder)
 }
 
-func (q *repo) HasChainTransaction(ctx context.Context, chain, txHash string, logIndex uint32) (bool, error) {
+func (q *repo) HasChainTransaction(ctx context.Context, ch, txHash string, logIndex uint32) (bool, error) {
 	var cnt int
 	err := q.r.QueryRowContext(ctx, `
 		SELECT COUNT(1) FROM chain_transactions
 		WHERE chain = ? AND tx_hash = ? AND log_index = ?`,
-		chain, txHash, logIndex,
+		ch, txHash, logIndex,
 	).Scan(&cnt)
 	return cnt > 0, err
 }
@@ -192,11 +145,10 @@ func (q *repo) ListTransactionsByOrder(ctx context.Context, orderID string) ([]*
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanTxList(rows)
+	return collectRows(rows, scanTx)
 }
 
-func (q *repo) ListUnconfirmedTransactions(ctx context.Context, chain string) ([]*domain.ChainTransaction, error) {
+func (q *repo) ListUnconfirmedTransactions(ctx context.Context, ch string) ([]*domain.ChainTransaction, error) {
 	rows, err := q.r.QueryContext(ctx, `
 		SELECT t.id, t.tenant_id, t.project_id, t.order_id, t.match_status,
 		       t.chain, t.asset, t.tx_hash, t.log_index, t.block_number, t.block_hash,
@@ -204,14 +156,13 @@ func (q *repo) ListUnconfirmedTransactions(ctx context.Context, chain string) ([
 		FROM chain_transactions t
 		INNER JOIN orders o ON o.id = t.order_id
 		WHERE t.chain = ? AND t.is_reorged = 0
-		  AND o.status IN ('detected', 'confirming')
-		ORDER BY t.block_number ASC`, chain,
+		  AND o.status IN ('detected', 'confirming', 'underpaid')
+		ORDER BY t.block_number ASC`, ch,
 	)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanTxList(rows)
+	return collectRows(rows, scanTx)
 }
 
 func (q *repo) ListUnmatchedTransactions(ctx context.Context, tenantID string, limit int) ([]*domain.ChainTransaction, error) {
@@ -225,24 +176,11 @@ func (q *repo) ListUnmatchedTransactions(ctx context.Context, tenantID string, l
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanTxList(rows)
+	return collectRows(rows, scanTx)
 }
 
 func (q *repo) GetChainTransactionByID(ctx context.Context, id string) (*domain.ChainTransaction, error) {
-	rows, err := q.r.QueryContext(ctx, selectTxSQL+` WHERE id = ?`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	list, err := scanTxList(rows)
-	if err != nil {
-		return nil, err
-	}
-	if len(list) == 0 {
-		return nil, domain.ErrNotFound
-	}
-	return list[0], nil
+	return scanTx(q.r.QueryRowContext(ctx, selectTxSQL+` WHERE id = ?`, id))
 }
 
 const selectTxSQL = `
@@ -251,80 +189,34 @@ SELECT id, tenant_id, project_id, order_id, match_status,
        from_address, to_address, amount, confirmations, is_reorged, detected_at
 FROM chain_transactions`
 
-func scanTxList(rows *sql.Rows) ([]*domain.ChainTransaction, error) {
-	var out []*domain.ChainTransaction
-	for rows.Next() {
-		var (
-			tx                  domain.ChainTransaction
-			projID, orderID     sql.NullString
-			matchStatus, amtStr string
-		)
-		if err := rows.Scan(
-			&tx.ID, &tx.TenantID, &projID, &orderID, &matchStatus,
-			&tx.Chain, &tx.Asset, &tx.TxHash, &tx.LogIndex, &tx.BlockNumber, &tx.BlockHash,
-			&tx.FromAddress, &tx.ToAddress, &amtStr, &tx.Confirmations, &tx.IsReorged, &tx.DetectedAt,
-		); err != nil {
-			return nil, err
-		}
-		tx.ProjectID = projID.String
-		if orderID.Valid {
-			v := orderID.String
-			tx.OrderID = &v
-		}
-		tx.MatchStatus = domain.MatchStatus(matchStatus)
-		d, err := decimal.NewFromString(amtStr)
-		if err != nil {
-			return nil, err
-		}
-		tx.Amount = d
-		out = append(out, &tx)
-	}
-	return out, rows.Err()
-}
-
-func scanOrderRows(rows *sql.Rows) (*domain.Order, error) {
+func scanTx(rs rowScanner) (*domain.ChainTransaction, error) {
 	var (
-		o                                                          domain.Order
-		idemp, chain, asset, recvAddr, expAmt, redir, notify, meta sql.NullString
-		fiatAmtStr, lockedRateStr, paidAmtStr, statusStr           string
-		paidAt                                                     sql.NullTime
+		t              domain.ChainTransaction
+		projID, ordID  sql.NullString
+		matchStr, amtS string
+		logIdx, blkNum int64
 	)
-	if err := rows.Scan(
-		&o.ID, &o.TenantID, &o.ProjectID, &o.MerchantOrderID, &idemp,
-		&o.CheckoutToken, &o.FiatCurrency, &fiatAmtStr, &lockedRateStr,
-		&chain, &asset, &recvAddr, &expAmt, &paidAmtStr,
-		&o.RequiredConfirmations, &redir, &notify, &meta,
-		&statusStr, &o.Version, &o.ExpiresAt, &o.GraceUntil, &paidAt,
-		&o.CreatedAt, &o.UpdatedAt,
-	); err != nil {
+	err := rs.Scan(
+		&t.ID, &t.TenantID, &projID, &ordID, &matchStr,
+		&t.Chain, &t.Asset, &t.TxHash, &logIdx, &blkNum, &t.BlockHash,
+		&t.FromAddress, &t.ToAddress, &amtS, &t.Confirmations, &t.IsReorged, &t.DetectedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	o.IdempotencyKey = idemp.String
-	o.Chain = chain.String
-	o.Asset = asset.String
-	o.ReceiveAddress = recvAddr.String
-	o.RedirectURL = redir.String
-	o.NotifyURL = notify.String
-	o.MetadataJSON = meta.String
-	o.Status = domain.OrderStatus(statusStr)
-	if paidAt.Valid {
-		t := paidAt.Time
-		o.PaidAt = &t
+	t.ProjectID = projID.String
+	if ordID.Valid {
+		v := ordID.String
+		t.OrderID = &v
 	}
-	var err error
-	if o.FiatAmount, err = decimal.NewFromString(fiatAmtStr); err != nil {
+	t.MatchStatus = domain.MatchStatus(matchStr)
+	t.LogIndex = uint32(logIdx)
+	t.BlockNumber = uint64(blkNum)
+	if t.Amount, err = decimal.NewFromString(amtS); err != nil {
 		return nil, err
 	}
-	if o.LockedRate, err = decimal.NewFromString(lockedRateStr); err != nil {
-		return nil, err
-	}
-	if o.PaidAmount, err = decimal.NewFromString(paidAmtStr); err != nil {
-		return nil, err
-	}
-	if expAmt.Valid && expAmt.String != "" {
-		if o.ExpectedAmount, err = decimal.NewFromString(expAmt.String); err != nil {
-			return nil, err
-		}
-	}
-	return &o, nil
+	return &t, nil
 }

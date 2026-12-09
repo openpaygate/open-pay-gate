@@ -65,6 +65,12 @@ func TestProbeSolanaToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// By default, loopback RPC targets must be blocked by SSRF policy.
+	if _, _, err := probeSolanaToken(context.Background(), srv.URL, "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo"); err == nil {
+		t.Fatalf("expected SSRF block on loopback RPC URL when ALLOW_PRIVATE_RPC is unset")
+	}
+
+	t.Setenv("ALLOW_PRIVATE_RPC", "true")
 	sym, dec, err := probeSolanaToken(context.Background(), srv.URL, "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo")
 	if err != nil {
 		t.Fatalf("probeSolanaToken failed: %v", err)

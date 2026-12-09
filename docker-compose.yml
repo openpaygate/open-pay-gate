@@ -9,7 +9,9 @@ services:
     container_name: openpaygate
     restart: unless-stopped
     ports:
-      - "${OPENPAYGATE_PORT:-8080}:8080"
+      - "127.0.0.1:${OPENPAYGATE_PORT:-8080}:8080"
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - .env
     environment:

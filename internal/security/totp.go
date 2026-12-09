@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,15 +23,17 @@ func GenerateTOTPSecret() (string, error) {
 
 // GenerateTOTPCode computes a 6-digit RFC 6238 TOTP code for the given time step (30s).
 func GenerateTOTPCode(base32Secret string, t time.Time) (string, error) {
+	return generateTOTPForStep(base32Secret, uint64(t.UTC().Unix()/30))
+}
+
+func generateTOTPForStep(base32Secret string, step uint64) (string, error) {
 	norm := strings.TrimRight(strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(base32Secret), " ", "")), "=")
 	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(norm)
 	if err != nil {
 		return "", fmt.Errorf("invalid base32 totp secret: %w", err)
 	}
-
-	counter := uint64(t.UTC().Unix() / 30)
 	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], counter)
+	binary.BigEndian.PutUint64(buf[:], step)
 
 	mac := hmac.New(sha1.New, key)
 	mac.Write(buf[:])
@@ -47,15 +50,54 @@ func GenerateTOTPCode(base32Secret string, t time.Time) (string, error) {
 
 // VerifyTOTP validates a 6-digit TOTP code allowing ±1 time-step (30s) clock skew.
 func VerifyTOTP(base32Secret, code string, now time.Time) bool {
+	_, ok := VerifyTOTPStep(base32Secret, code, now)
+	return ok
+}
+
+// VerifyTOTPStep validates a 6-digit TOTP code and returns the matched 30s time step.
+func VerifyTOTPStep(base32Secret, code string, now time.Time) (uint64, bool) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
-		return false
+		return 0, false
 	}
-	for _, delta := range []time.Duration{-30 * time.Second, 0, 30 * time.Second} {
-		expected, err := GenerateTOTPCode(base32Secret, now.Add(delta))
+	baseStep := now.UTC().Unix() / 30
+	for _, delta := range []int64{-1, 0, 1} {
+		step := baseStep + delta
+		if step < 0 {
+			continue
+		}
+		expected, err := generateTOTPForStep(base32Secret, uint64(step))
 		if err == nil && hmac.Equal([]byte(expected), []byte(code)) {
-			return true
+			return uint64(step), true
 		}
 	}
-	return false
+	return 0, false
+}
+
+// TOTPReplayGuard prevents a valid TOTP code from being replayed within its 90s acceptance window.
+type TOTPReplayGuard struct {
+	mu       sync.Mutex
+	lastStep map[string]uint64
+}
+
+func NewTOTPReplayGuard() *TOTPReplayGuard {
+	return &TOTPReplayGuard{lastStep: make(map[string]uint64)}
+}
+
+// VerifyOnce verifies code and rejects any step <= the last accepted step for subjectID.
+func (g *TOTPReplayGuard) VerifyOnce(subjectID, base32Secret, code string, now time.Time) bool {
+	step, ok := VerifyTOTPStep(base32Secret, code, now)
+	if !ok {
+		return false
+	}
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if prev, exists := g.lastStep[subjectID]; exists && step <= prev {
+		return false
+	}
+	g.lastStep[subjectID] = step
+	return true
 }

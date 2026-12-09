@@ -1,10 +1,18 @@
 package api
 
 import (
+	"hash/fnv"
 	"net"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/openpaygate/openpaygate/internal/api/httputil"
+)
+
+const (
+	limiterShards     = 32
+	maxBucketsPerShard = 512 // 16,384 total tracked IPs cap (prevents OOM DoS)
 )
 
 type bucket struct {
@@ -12,52 +20,79 @@ type bucket struct {
 	lastRefill time.Time
 }
 
-// RateLimiter implements an in-memory per-key token bucket rate limiter.
+type limiterShard struct {
+	mu          sync.Mutex
+	buckets     map[string]*bucket
+	lastCleanup time.Time
+}
+
+// RateLimiter implements a sharded, bounded-memory per-key token bucket rate limiter.
 type RateLimiter struct {
-	mu           sync.Mutex
-	buckets      map[string]*bucket
-	ratePerSec   float64
-	burst        float64
-	lastCleanup  time.Time
+	shards     [limiterShards]limiterShard
+	ratePerSec float64
+	burst      float64
 }
 
 func NewRateLimiter(reqPerMinute int) *RateLimiter {
 	if reqPerMinute <= 0 {
 		reqPerMinute = 60
 	}
-	return &RateLimiter{
-		buckets:     make(map[string]*bucket),
-		ratePerSec:  float64(reqPerMinute) / 60.0,
-		burst:       float64(reqPerMinute),
-		lastCleanup: time.Now(),
+	now := time.Now()
+	rl := &RateLimiter{
+		ratePerSec: float64(reqPerMinute) / 60.0,
+		burst:      float64(reqPerMinute),
 	}
+	for i := range rl.shards {
+		rl.shards[i] = limiterShard{
+			buckets:     make(map[string]*bucket, 32),
+			lastCleanup: now,
+		}
+	}
+	return rl
+}
+
+func shardIndex(key string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return h.Sum32() % limiterShards
 }
 
 func (rl *RateLimiter) Allow(key string) bool {
 	now := time.Now()
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
+	s := &rl.shards[shardIndex(key)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	if now.Sub(rl.lastCleanup) > 5*time.Minute {
-		for k, b := range rl.buckets {
+	if now.Sub(s.lastCleanup) > 5*time.Minute {
+		for k, b := range s.buckets {
 			if now.Sub(b.lastRefill) > 10*time.Minute {
-				delete(rl.buckets, k)
+				delete(s.buckets, k)
 			}
 		}
-		rl.lastCleanup = now
+		s.lastCleanup = now
 	}
 
-	b, ok := rl.buckets[key]
+	b, ok := s.buckets[key]
 	if !ok {
-		rl.buckets[key] = &bucket{tokens: rl.burst - 1, lastRefill: now}
+		if len(s.buckets) >= maxBucketsPerShard {
+			// Evict stale or oldest entry to bound memory strictly.
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range s.buckets {
+				if oldestKey == "" || v.lastRefill.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.lastRefill
+				}
+			}
+			if oldestKey != "" {
+				delete(s.buckets, oldestKey)
+			}
+		}
+		s.buckets[key] = &bucket{tokens: rl.burst - 1, lastRefill: now}
 		return true
 	}
 
 	elapsed := now.Sub(b.lastRefill).Seconds()
-	b.tokens += elapsed * rl.ratePerSec
-	if b.tokens > rl.burst {
-		b.tokens = rl.burst
-	}
+	b.tokens = min(b.tokens+elapsed*rl.ratePerSec, rl.burst)
 	b.lastRefill = now
 
 	if b.tokens < 1 {
@@ -71,15 +106,19 @@ func RateLimitByIP(reqPerMinute int) func(http.Handler) http.Handler {
 	limiter := NewRateLimiter(reqPerMinute)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := r.RemoteAddr
-			if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-				ip = host
-			}
+			ip := extractHostIP(r.RemoteAddr)
 			if !limiter.Allow(ip) {
-				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
+				httputil.WriteErr(w, http.StatusTooManyRequests, "rate limit exceeded")
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func extractHostIP(remoteAddr string) string {
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		return host
+	}
+	return remoteAddr
 }

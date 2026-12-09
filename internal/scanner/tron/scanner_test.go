@@ -150,3 +150,54 @@ func TestTronScanner_PaginationAndBlockHash(t *testing.T) {
 		t.Fatalf("expected block hashes populated for reorg detection, got %q and %q", evs[0].BlockHash, evs[1].BlockHash)
 	}
 }
+
+func TestTronScanner_RejectsApprovalEvent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/accounts/TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7/transactions/trc20":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data": []map[string]any{
+					{
+						"transaction_id":  "tx_spoof_approval",
+						"type":            "Approval",
+						"block_timestamp": time.Now().UTC().UnixMilli(),
+						"from":            "TAttacker111111111111111111111111",
+						"to":              "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+						"value":           "10050000",
+					},
+					{
+						"transaction_id":  "tx_real_transfer",
+						"type":            "Transfer",
+						"block_timestamp": time.Now().UTC().UnixMilli(),
+						"from":            "TCustomer111111111111111111111111",
+						"to":              "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+						"value":           "10050000",
+					},
+				},
+			})
+		case "/wallet/gettransactioninfobyid":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          "tx_real_transfer",
+				"blockNumber": 1005,
+				"receipt":     map[string]string{"result": "SUCCESS"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	sc, err := NewScanner([]string{srv.URL}, "")
+	if err != nil {
+		t.Fatalf("new scanner: %v", err)
+	}
+	evs, err := sc.ScanBlockRange(context.Background(), 1000, 1010, []string{"TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"})
+	if err != nil {
+		t.Fatalf("scan failed: %v", err)
+	}
+	if len(evs) != 1 || evs[0].TxHash != "tx_real_transfer" {
+		t.Fatalf("expected Approval event to be rejected and only Transfer kept, got %+v", evs)
+	}
+}

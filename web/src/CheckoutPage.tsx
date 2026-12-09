@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { CountdownText, copyToClipboard, safeHttpUrl } from './lib/utils';
 import {
   ChainDot,
   IconAlert,
@@ -14,7 +15,10 @@ import {
   IconSun,
   IconWallet,
 } from './icons';
-import { DemoCheckoutPanel } from './DemoComponents';
+
+const DemoCheckoutPanel = lazy(() =>
+  import('./DemoComponents').then((m) => ({ default: m.DemoCheckoutPanel }))
+);
 
 export type CheckoutChannel = {
   chain: string;
@@ -49,6 +53,7 @@ export type CheckoutState = {
   tx_hash: string;
   explorer_tx_url?: string;
   remaining_seconds: number;
+  expires_at?: string;
   redirect_url?: string;
   available_channels?: CheckoutChannel[];
 };
@@ -241,58 +246,66 @@ export default function CheckoutPage({
   };
   const [payMode, setPayMode] = useState<PayMode>('transfer');
   const [state, setState] = useState<CheckoutState | null>(null);
-  const [localRemaining, setLocalRemaining] = useState<number>(0);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
   const [walletBusy, setWalletBusy] = useState(false);
   const [walletTxHash, setWalletTxHash] = useState('');
   const [walletErr, setWalletErr] = useState('');
   const [autoSelected, setAutoSelected] = useState(false);
+  const terminalRef = useRef(false);
 
   const t = I18N[lang];
 
   useEffect(() => {
-    if (state) setLocalRemaining(Math.max(0, state.remaining_seconds || 0));
-  }, [state?.remaining_seconds, state?.status]);
-
-  useEffect(() => {
-    if (!state || (state.status !== 'created' && state.status !== 'pending')) return;
-    const timer = window.setInterval(() => {
-      setLocalRemaining((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [state?.status]);
-
-  useEffect(() => {
     let es: EventSource | null = null;
     let pollTimer: number | null = null;
+    terminalRef.current = false;
+
+    const isTerminalStatus = (s?: string) =>
+      s === 'paid' || s === 'overpaid' || s === 'expired' || s === 'cancelled';
+
+    const applyState = (next: CheckoutState) => {
+      setState(next);
+      if (isTerminalStatus(next.status)) {
+        terminalRef.current = true;
+        es?.close();
+        if (pollTimer) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+    };
 
     const fetchState = async () => {
+      if (terminalRef.current) return;
       try {
         const res = await fetch(`/v1/checkout/${token}/state`);
         if (!res.ok) throw new Error('Order not found');
-        setState((await res.json()) as CheckoutState);
+        applyState((await res.json()) as CheckoutState);
       } catch (e: any) {
         setError(e.message || 'Failed to load checkout');
       }
     };
 
-    fetchState();
-
     if (typeof EventSource !== 'undefined') {
       es = new EventSource(`/v1/checkout/${token}/events`);
       es.onmessage = (ev) => {
         try {
-          setState(JSON.parse(ev.data));
+          applyState(JSON.parse(ev.data) as CheckoutState);
         } catch {
           // ignore
         }
       };
       es.onerror = () => {
         es?.close();
-        if (!pollTimer) pollTimer = window.setInterval(fetchState, 4000);
+        // Never start fallback polling after the order has already reached a terminal state.
+        if (!terminalRef.current && !pollTimer) {
+          fetchState();
+          pollTimer = window.setInterval(fetchState, 4000);
+        }
       };
     } else {
+      fetchState();
       pollTimer = window.setInterval(fetchState, 4000);
     }
 
@@ -303,7 +316,7 @@ export default function CheckoutPage({
   }, [token]);
 
   const copyText = (key: string, val: string) => {
-    navigator.clipboard.writeText(val);
+    void copyToClipboard(val);
     setCopied(key);
     setTimeout(() => setCopied(''), 1800);
   };
@@ -443,10 +456,10 @@ export default function CheckoutPage({
     );
   }
 
-  const mins = Math.floor(localRemaining / 60);
-  const secs = localRemaining % 60;
   const channels = state.available_channels || [];
-  const isLocallyExpired = (state.status === 'created' || state.status === 'pending') && localRemaining <= 0;
+  const isLocallyExpired =
+    (state.status === 'created' || state.status === 'pending') &&
+    (state.expires_at ? Date.parse(state.expires_at) <= Date.now() : (state.remaining_seconds || 0) <= 0);
   const isPayable = (state.status === 'created' || state.status === 'pending') && !isLocallyExpired;
   const isExpired = state.status === 'expired' || isLocallyExpired;
   const isConfirming = state.status === 'detected' || state.status === 'confirming';
@@ -465,6 +478,34 @@ export default function CheckoutPage({
     state.required_confirmations > 0
       ? Math.min(100, Math.round((state.confirmations / state.required_confirmations) * 100))
       : 0;
+
+  const contractCard = state.contract_address ? (
+    <div className="copy-field" style={{ background: 'var(--surface)' }}>
+      <div style={{ minWidth: 0 }}>
+        <div className="copy-field-label" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <IconShield size={12} />
+          <span>{t.tokenContract}</span>
+          <span className="badge badge-neutral mono" style={{ padding: '1px 6px', fontSize: 10.5 }}>
+            {state.asset}{state.token_standard ? ` · ${state.token_standard}` : ''}
+          </span>
+        </div>
+        <div className="copy-field-val mono" style={{ fontSize: 12 }}>
+          {renderContractAddress(state.contract_address)}
+        </div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <button className="btn btn-secondary btn-sm" onClick={() => copyText('contract', state.contract_address || '')}>
+          {copied === 'contract' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+          {copied === 'contract' ? t.copied : t.copyContract}
+        </button>
+        {safeHttpUrl(state.explorer_token_url) && (
+          <a href={safeHttpUrl(state.explorer_token_url)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{ textDecoration: 'none', padding: '0 8px' }} title={t.verifyExplorer}>
+            <IconExternal size={13} />
+          </a>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div className="checkout-canvas">
@@ -485,9 +526,9 @@ export default function CheckoutPage({
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               {isPayable && (
-                <span className={`badge ${localRemaining < 180 ? 'badge-warn' : 'badge-neutral'} mono`}>
+                <span className="badge badge-neutral mono">
                   <IconClock size={12} />
-                  {String(mins).padStart(2, '0')}:{String(secs).padStart(2, '0')}
+                  <CountdownText expiresAt={state.expires_at} fallbackSeconds={state.remaining_seconds} active={isPayable} />
                 </span>
               )}
               <button
@@ -642,43 +683,7 @@ export default function CheckoutPage({
                       </button>
                     </div>
 
-                    {state.contract_address && (
-                      <div className="copy-field">
-                        <div style={{ minWidth: 0 }}>
-                          <div className="copy-field-label" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <IconShield size={12} />
-                            <span>{t.tokenContract}</span>
-                            <span className="badge badge-neutral mono" style={{ padding: '1px 6px', fontSize: 10.5 }}>
-                              {state.asset}{state.token_standard ? ` · ${state.token_standard}` : ''}
-                            </span>
-                          </div>
-                          <div className="copy-field-val mono" style={{ fontSize: 12 }}>
-                            {renderContractAddress(state.contract_address)}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => copyText('contract', state.contract_address || '')}
-                          >
-                            {copied === 'contract' ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                            {copied === 'contract' ? t.copied : t.copyContract}
-                          </button>
-                          {state.explorer_token_url && (
-                            <a
-                              href={state.explorer_token_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="btn btn-ghost btn-sm"
-                              style={{ textDecoration: 'none', padding: '0 8px' }}
-                              title={t.verifyExplorer}
-                            >
-                              <IconExternal size={13} />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    {contractCard}
 
                     <div className="callout callout-warn" style={{ flexDirection: 'column', gap: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
@@ -741,39 +746,7 @@ export default function CheckoutPage({
                         </div>
                       </div>
                     </div>
-                    {state.contract_address && (
-                      <div className="copy-field" style={{ background: 'var(--surface)' }}>
-                        <div style={{ minWidth: 0 }}>
-                          <div className="copy-field-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <IconShield size={12} />
-                            <span>{t.tokenContract}</span>
-                          </div>
-                          <div className="copy-field-val mono" style={{ fontSize: 12 }}>
-                            {renderContractAddress(state.contract_address)}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => copyText('contract', state.contract_address || '')}
-                          >
-                            {copied === 'contract' ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                          </button>
-                          {state.explorer_token_url && (
-                            <a
-                              href={state.explorer_token_url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="btn btn-ghost btn-sm"
-                              style={{ textDecoration: 'none', padding: '0 6px' }}
-                              title={t.verifyExplorer}
-                            >
-                              <IconExternal size={13} />
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    {contractCard}
                     <button
                       className="btn btn-primary btn-lg"
                       disabled={walletBusy}
@@ -833,9 +806,9 @@ export default function CheckoutPage({
                     Tx: {state.tx_hash}
                   </div>
                 )}
-                {state.explorer_tx_url && (
+                {safeHttpUrl(state.explorer_tx_url) && (
                   <a
-                    href={state.explorer_tx_url}
+                    href={safeHttpUrl(state.explorer_tx_url)}
                     target="_blank"
                     rel="noreferrer"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 500 }}
@@ -866,9 +839,9 @@ export default function CheckoutPage({
                 </div>
                 <div style={{ fontSize: 17, fontWeight: 700 }}>{t.paidTitle}</div>
                 <div style={{ fontSize: 13, color: 'var(--muted)' }}>{t.paidSub}</div>
-                {state.explorer_tx_url && (
+                {safeHttpUrl(state.explorer_tx_url) && (
                   <a
-                    href={state.explorer_tx_url}
+                    href={safeHttpUrl(state.explorer_tx_url)}
                     target="_blank"
                     rel="noreferrer"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5 }}
@@ -876,8 +849,8 @@ export default function CheckoutPage({
                     {t.viewExplorer} <IconExternal size={13} />
                   </a>
                 )}
-                {state.redirect_url && (
-                  <a href={state.redirect_url} className="btn btn-primary btn-lg" style={{ marginTop: 6, width: '100%', textDecoration: 'none' }}>
+                {safeHttpUrl(state.redirect_url) && (
+                  <a href={safeHttpUrl(state.redirect_url)} className="btn btn-primary btn-lg" style={{ marginTop: 6, width: '100%', textDecoration: 'none' }}>
                     {t.returnMerchant}
                   </a>
                 )}
@@ -895,12 +868,14 @@ export default function CheckoutPage({
         </div>
 
         {demoMode && (
-          <DemoCheckoutPanel
-            orderId={state.order_id}
-            checkoutToken={token}
-            orderStatus={state.status}
-            lang={lang}
-          />
+          <Suspense fallback={null}>
+            <DemoCheckoutPanel
+              orderId={state.order_id}
+              checkoutToken={token}
+              orderStatus={state.status}
+              lang={lang}
+            />
+          </Suspense>
         )}
 
         <div className="checkout-footer">

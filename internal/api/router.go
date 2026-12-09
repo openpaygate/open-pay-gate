@@ -1,11 +1,12 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"strings"
 	"time"
@@ -15,10 +16,15 @@ import (
 
 	"github.com/openpaygate/openpaygate/internal/api/admin"
 	"github.com/openpaygate/openpaygate/internal/api/easypay"
+	"github.com/openpaygate/openpaygate/internal/api/httputil"
 	v1 "github.com/openpaygate/openpaygate/internal/api/v1"
 	"github.com/openpaygate/openpaygate/internal/domain"
 	"github.com/openpaygate/openpaygate/internal/metrics"
 )
+
+type ctxKey string
+
+const rawRemoteAddrKey ctxKey = "raw_remote_addr"
 
 type DemoRouter interface {
 	Routes() chi.Router
@@ -40,29 +46,36 @@ type RouterDeps struct {
 func NewRouter(deps RouterDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	if deps.TrustedProxy {
-		r.Use(middleware.RealIP)
-	}
-	r.Use(middleware.Recoverer)
+	// Preserve original peer RemoteAddr before any proxy header rewriting (used by /metrics loopback check).
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
-			next.ServeHTTP(w, r)
+			ctx := context.WithValue(r.Context(), rawRemoteAddrKey, r.RemoteAddr)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	})
+	if deps.TrustedProxy {
+		r.Use(safeTrustedProxyRealIP)
+	}
+	r.Use(middleware.Recoverer)
+	r.Use(httputil.SecurityHeadersMiddleware)
 
-	r.Get("/robots.txt", func(w http.ResponseWriter, r *http.Request) {
+	r.Get("/robots.txt", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("User-agent: *\nDisallow: /\n"))
 	})
 
-	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		if err := deps.Store.Ping(r.Context()); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unhealthy"})
+			httputil.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unhealthy"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		httputil.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+	r.Get("/healthz", healthHandler)
+	r.Get("/readyz", healthHandler)
+	r.Get("/livez", func(w http.ResponseWriter, _ *http.Request) {
+		httputil.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	r.With(metricsAuthMiddleware(deps.Store, deps.MetricsToken)).Get("/metrics", metrics.Default.Handler())
 
@@ -90,7 +103,8 @@ func NewRouter(deps RouterDeps) http.Handler {
 			}
 			r.Use(func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/admin/api/login" || r.URL.Path == "/admin/api/setup" {
+					clean := path.Clean(r.URL.Path)
+					if clean == "/admin/api/login" || clean == "/admin/api/setup" {
 						loginLimiter(next).ServeHTTP(w, r)
 						return
 					}
@@ -108,8 +122,8 @@ func NewRouter(deps RouterDeps) http.Handler {
 			r.Mount("/api/demo", deps.Demo.Routes())
 		})
 	} else {
-		r.Get("/api/demo/runtime", func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(w, http.StatusOK, map[string]any{"demo_mode": false})
+		r.Get("/api/demo/runtime", func(w http.ResponseWriter, _ *http.Request) {
+			httputil.WriteJSON(w, http.StatusOK, map[string]any{"demo_mode": false})
 		})
 	}
 
@@ -118,6 +132,45 @@ func NewRouter(deps RouterDeps) http.Handler {
 	}
 
 	return r
+}
+
+// safeTrustedProxyRealIP only trusts forwarded headers when the direct peer is a private/loopback reverse proxy
+// (e.g. Caddy, Nginx, Cloudflare Tunnel), and strips trusted hops from the right of X-Forwarded-For.
+func safeTrustedProxyRealIP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peerIP, err := netip.ParseAddr(extractHostIP(r.RemoteAddr))
+		if err == nil && isTrustedProxyIP(peerIP) {
+			if clientIP := extractRightmostClientIP(r); clientIP != "" {
+				r.RemoteAddr = clientIP
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isTrustedProxyIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func extractRightmostClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if addr, err := netip.ParseAddr(cand); err == nil {
+				if !isTrustedProxyIP(addr) || i == 0 {
+					return addr.Unmap().String()
+				}
+			}
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if addr, err := netip.ParseAddr(xri); err == nil {
+			return addr.Unmap().String()
+		}
+	}
+	return ""
 }
 
 func spaHandler(staticFS fs.FS) http.HandlerFunc {
@@ -132,17 +185,10 @@ func spaHandler(staticFS fs.FS) http.HandlerFunc {
 			fileServer.ServeHTTP(w, r)
 			return
 		}
-		// SPA fallback to index.html for client-side routes (/checkout/:token, /admin/*)
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
 		fileServer.ServeHTTP(w, r2)
 	}
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }
 
 // DemoReadOnlyMiddleware enforces strict read-only isolation on /admin/api/* when DEMO_MODE=true,
@@ -155,15 +201,12 @@ func DemoReadOnlyMiddleware(bindRateLimiter func(http.Handler) http.Handler) fun
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			if r.Method == http.MethodPost && r.URL.Path == "/admin/api/logout" {
+			clean := path.Clean(r.URL.Path)
+			if r.Method == http.MethodPost && clean == "/admin/api/logout" {
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			if r.Method == http.MethodPost &&
-				strings.HasPrefix(r.URL.Path, "/admin/api/transactions/") &&
-				strings.HasSuffix(r.URL.Path, "/bind") {
+			if r.Method == http.MethodPost && strings.HasPrefix(clean, "/admin/api/transactions/") && strings.HasSuffix(clean, "/bind") {
 				if bindRateLimiter != nil {
 					bindRateLimiter(next).ServeHTTP(w, r)
 					return
@@ -171,8 +214,7 @@ func DemoReadOnlyMiddleware(bindRateLimiter func(http.Handler) http.Handler) fun
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			writeJSON(w, http.StatusForbidden, map[string]string{
+			httputil.WriteJSON(w, http.StatusForbidden, map[string]string{
 				"code":    "DEMO_READ_ONLY",
 				"error":   "Read-only in Live Demo. Deploy your own instance in 3 minutes with Docker.",
 				"message": "Read-only in Live Demo. Deploy your own instance in 3 minutes with Docker.",
@@ -191,16 +233,16 @@ func metricsAuthMiddleware(store domain.Store, token string) func(http.Handler) 
 					next.ServeHTTP(w, r)
 					return
 				}
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				httputil.WriteErr(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 
-			// Without METRICS_TOKEN: allow loopback scraping (127.0.0.1 / ::1) or authenticated admin session.
-			host := r.RemoteAddr
-			if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-				host = h
+			// Always verify the raw TCP peer RemoteAddr (immune to spoofed X-Real-IP / X-Forwarded-For).
+			rawPeer, _ := r.Context().Value(rawRemoteAddrKey).(string)
+			if rawPeer == "" {
+				rawPeer = r.RemoteAddr
 			}
-			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			if ip := net.ParseIP(extractHostIP(rawPeer)); ip != nil && ip.IsLoopback() {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -212,7 +254,7 @@ func metricsAuthMiddleware(store domain.Store, token string) func(http.Handler) 
 					}
 				}
 			}
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "metrics restricted to localhost or admin session"})
+			httputil.WriteErr(w, http.StatusUnauthorized, "metrics restricted to localhost or admin session")
 		})
 	}
 }

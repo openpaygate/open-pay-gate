@@ -27,6 +27,7 @@ import (
 	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/openpaygate/openpaygate/internal/config"
 	"github.com/openpaygate/openpaygate/internal/domain"
+	"github.com/openpaygate/openpaygate/internal/events"
 	"github.com/openpaygate/openpaygate/internal/notify"
 	"github.com/openpaygate/openpaygate/internal/order"
 	"github.com/openpaygate/openpaygate/internal/rate"
@@ -237,9 +238,12 @@ func runServe() error {
 	rateProv := rate.NewProviderWithOptions(rtSettings.RateMarkupBps, rtSettings.RateFixedOverrides)
 	locker := order.NewMemoryLocker()
 	quotaGuard := saas.NewNoopQuotaGuard()
+	orderHub := events.NewOrderHub()
 	orderSvc := order.NewService(st, rateProv, locker, quotaGuard, cfg.WebhookAllowHTTP)
+	orderSvc.SetOrderHub(orderHub)
 	whDispatcher := webhook.NewDispatcher(st, cfg.MasterKey, cfg.WebhookAllowHTTP)
 	settleSvc := settlement.NewService(st, whDispatcher.Nudge)
+	settleSvc.SetOrderHub(orderHub)
 	tgNotifier := notify.NewDynamicTelegramNotifier(rtSettings.TelegramEnabled, rtSettings.TelegramBotToken, rtSettings.TelegramChatID)
 	settleSvc.SetAlertHandler(tgNotifier.SendAsync)
 
@@ -265,6 +269,7 @@ func runServe() error {
 	// HTTP Router + Embedded Vite SPA
 	v1Handler := v1.NewHandler(st, orderSvc, cfg.MasterKey, cfg.AppBaseURL)
 	v1Handler.SetActiveChainChecker(scanMgr.HasChain)
+	v1Handler.SetOrderHub(orderHub)
 	adminHandler := admin.NewHandler(st, orderSvc, settleSvc, cfg.MasterKey, cfg.AppBaseURL, cfg.SessionCookieSecure, cfg.WebhookAllowHTTP)
 	adminHandler.SetWebhookNudge(whDispatcher.Nudge)
 	adminHandler.SetHealthProvider(func() any { return scanMgr.HealthSnapshots() })
@@ -460,7 +465,10 @@ func seedChainConfigsIfEmpty(ctx context.Context, st domain.Store, cfg *config.C
 
 		tIdx := 0
 		for _, tm := range cm.Tokens {
-			tid, _ := security.RandomHex(8)
+			tid, err := security.RandomHex(8)
+			if err != nil {
+				return fmt.Errorf("generate token id: %w", err)
+			}
 			tc := &domain.TokenConfig{
 				ID:              "tok_" + tid,
 				ChainID:         cm.ID,

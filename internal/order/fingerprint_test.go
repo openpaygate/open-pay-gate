@@ -27,3 +27,17 @@ func TestAllocateFingerprint(t *testing.T) {
 		used = append(used, amt)
 	}
 }
+
+func BenchmarkAllocateFingerprint(b *testing.B) {
+	base := decimal.RequireFromString("19.90")
+	used := make([]decimal.Decimal, 0, 50)
+	for i := 1; i <= 50; i++ {
+		used = append(used, base.Add(decimal.New(int64(i), -4)))
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := AllocateFingerprint(base, used); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

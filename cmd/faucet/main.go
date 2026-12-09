@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	ethcommon "github.com/ethereum/go-ethereum/common"
+	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/shopspring/decimal"
 )
 
@@ -174,11 +174,11 @@ func main() {
 		}
 
 		trimmedTo := strings.TrimSpace(req.To)
-		if !ethcommon.IsHexAddress(trimmedTo) {
+		toAddr, err := chain.ChecksumEVMAddress(trimmedTo)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid EVM address (must be 0x... 42 chars)"})
 			return
 		}
-		toAddr := ethcommon.HexToAddress(trimmedTo)
 		amt, err := decimal.NewFromString(strings.TrimSpace(req.Amount))
 		if err != nil || amt.LessThanOrEqual(decimal.Zero) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid positive amount"})
@@ -205,7 +205,8 @@ func main() {
 		}
 
 		rawInt := amt.Shift(decimals).BigInt()
-		toPadded := strings.TrimPrefix(ethcommon.BytesToHash(toAddr.Bytes()).Hex(), "0x")
+		paddedTopic, _ := chain.PadEVMAddressTopic(toAddr)
+		toPadded := strings.TrimPrefix(paddedTopic, "0x")
 		callData := fmt.Sprintf("0x%s%s%064x", transferSelector, toPadded, rawInt)
 
 		txRes, err := client.call("eth_sendTransaction", map[string]string{

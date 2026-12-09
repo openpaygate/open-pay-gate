@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { Modal, safeFetchJSON } from './lib/ui';
+import { copyToClipboard, safeHttpUrl } from './lib/utils';
 import {
   ChainDot,
   IconAlert,
@@ -21,18 +23,6 @@ import {
   IconWallet,
   IconWebhook,
 } from './icons';
-
-async function safeFetchJSON(url: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: any }> {
-  const res = await fetch(url, { credentials: 'same-origin', ...init });
-  const text = await res.text();
-  let data: any = {};
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    data = { error: text || `HTTP ${res.status}` };
-  }
-  return { ok: res.ok, status: res.status, data };
-}
 
 type Lang = 'zh' | 'en';
 
@@ -472,7 +462,7 @@ export default function AdminPage({
   };
 
   const copyVal = (key: string, val: string) => {
-    navigator.clipboard.writeText(val);
+    void copyToClipboard(val);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(''), 1500);
   };
@@ -491,13 +481,66 @@ export default function AdminPage({
     }
   };
 
+  type ResourceKey = 'health' | 'catalog' | 'chains' | 'settings' | 'projects' | 'wallets' | 'orphans' | 'webhooks' | 'orders';
+
+  // Targeted resource refresh replaces the 11-request loadDashboard() waterfall after every single mutation.
+  const refreshResources = async (targets: ResourceKey[]) => {
+    const jobs: Promise<void>[] = [];
+    for (const k of targets) {
+      switch (k) {
+        case 'health':
+          jobs.push(safeFetchJSON('/admin/api/health/scanners').then((r) => { if (r.ok) setScanners(r.data.items || []); }));
+          break;
+        case 'catalog':
+          jobs.push(safeFetchJSON('/admin/api/catalog/chains').then((r) => { if (r.ok) setChainCatalog(r.data.items || []); }));
+          break;
+        case 'chains':
+          jobs.push(safeFetchJSON('/admin/api/chains').then((r) => { if (r.ok) setChainConfigs(r.data.items || []); }));
+          break;
+        case 'settings':
+          jobs.push(safeFetchJSON('/admin/api/settings').then((r) => {
+            if (!r.ok) return;
+            setRateMarkupBps(String(r.data.rate_markup_bps ?? 0));
+            const ov = r.data.rate_fixed_overrides || {};
+            setRateOverridesText(Object.entries(ov).sort(([a], [b]) => a.localeCompare(b)).map(([ck, v]) => `${ck}=${v}`).join('\n'));
+            setTgEnabled(Boolean(r.data.telegram_enabled));
+            setTgChatID(r.data.telegram_chat_id || '');
+            setHasTgToken(Boolean(r.data.has_telegram_token));
+          }));
+          break;
+        case 'projects':
+          jobs.push(safeFetchJSON('/admin/api/projects').then((r) => {
+            if (!r.ok) return;
+            const items = r.data.items || [];
+            setProjects(items);
+            if (items.length > 0) {
+              setWalletProjID((prev) => prev || items[0].ID);
+              setTestProjID((prev) => prev || items[0].ID);
+            }
+          }));
+          break;
+        case 'wallets':
+          jobs.push(safeFetchJSON('/admin/api/wallets').then((r) => { if (r.ok) setWallets(r.data.items || []); }));
+          break;
+        case 'orphans':
+          jobs.push(safeFetchJSON('/admin/api/transactions/unmatched').then((r) => { if (r.ok) setOrphans(r.data.items || []); }));
+          break;
+        case 'webhooks':
+          jobs.push(safeFetchJSON('/admin/api/webhooks').then((r) => { if (r.ok) setWebhooks(r.data.items || []); }));
+          break;
+        case 'orders':
+          jobs.push(fetchOrders());
+          break;
+      }
+    }
+    await Promise.all(jobs);
+  };
+
   const loadDashboard = async () => {
     setRefreshing(true);
     try {
-      const st = await safeFetchJSON('/admin/api/status');
+      const [st, me] = await Promise.all([safeFetchJSON('/admin/api/status'), safeFetchJSON('/admin/api/me')]);
       if (st.ok) setInitialized(Boolean(st.data.initialized));
-
-      const me = await safeFetchJSON('/admin/api/me');
       if (!me.ok) {
         setAuthed(false);
         return;
@@ -506,48 +549,7 @@ export default function AdminPage({
       setTotpEnabled(Boolean(me.data.totp_enabled));
       setUsingExampleKey(Boolean(me.data.using_example_key));
       setAuthed(true);
-
-      const [healthRes, catRes, chainsRes, settingsRes, projRes, walRes, orpRes, whRes] = await Promise.all([
-        safeFetchJSON('/admin/api/health/scanners'),
-        safeFetchJSON('/admin/api/catalog/chains'),
-        safeFetchJSON('/admin/api/chains'),
-        safeFetchJSON('/admin/api/settings'),
-        safeFetchJSON('/admin/api/projects'),
-        safeFetchJSON('/admin/api/wallets'),
-        safeFetchJSON('/admin/api/transactions/unmatched'),
-        safeFetchJSON('/admin/api/webhooks'),
-      ]);
-      if (healthRes.ok) setScanners(healthRes.data.items || []);
-      if (catRes.ok) {
-        const cats: CatalogChain[] = catRes.data.items || [];
-        setChainCatalog(cats);
-      }
-      if (chainsRes.ok) {
-        setChainConfigs(chainsRes.data.items || []);
-      }
-      if (settingsRes.ok) {
-        setRateMarkupBps(String(settingsRes.data.rate_markup_bps ?? 0));
-        const ov = settingsRes.data.rate_fixed_overrides || {};
-        const lines = Object.entries(ov)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([k, v]) => `${k}=${v}`);
-        setRateOverridesText(lines.join('\n'));
-        setTgEnabled(Boolean(settingsRes.data.telegram_enabled));
-        setTgChatID(settingsRes.data.telegram_chat_id || '');
-        setHasTgToken(Boolean(settingsRes.data.has_telegram_token));
-      }
-      if (projRes.ok) {
-        const items = projRes.data.items || [];
-        setProjects(items);
-        if (items.length > 0) {
-          setWalletProjID((prev) => prev || items[0].ID);
-          setTestProjID((prev) => prev || items[0].ID);
-        }
-      }
-      if (walRes.ok) setWallets(walRes.data.items || []);
-      if (orpRes.ok) setOrphans(orpRes.data.items || []);
-      if (whRes.ok) setWebhooks(whRes.data.items || []);
-      await fetchOrders();
+      await refreshResources(['health', 'catalog', 'chains', 'settings', 'projects', 'wallets', 'orphans', 'webhooks', 'orders']);
     } finally {
       setRefreshing(false);
     }
@@ -625,6 +627,7 @@ export default function AdminPage({
       await doAuth('/admin/api/login');
       return;
     }
+    setPassword('');
     setTotpCode('');
     setTotpRequired(false);
     await loadDashboard();
@@ -645,23 +648,33 @@ export default function AdminPage({
     setAuthed(false);
   };
 
-  const createProject = async () => {
-    const res = await safeFetchJSON('/admin/api/projects', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ name: projName, webhook_url: webhookURL, easypay_enabled: easyPayEnabled }),
-    });
+  // Unified CSRF-authenticated mutation helper eliminating ~350 lines of boilerplate and 11-request waterfalls.
+  const apiMutate = async (
+    url: string,
+    method: 'POST' | 'PATCH' | 'DELETE',
+    body?: any,
+    errFallback = 'Request failed'
+  ): Promise<any | null> => {
+    const headers: Record<string, string> = { 'X-CSRF-Token': csrf };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await safeFetchJSON(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
     if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to create project');
-      return;
+      showToast('error', res.data.error || errFallback);
+      return null;
     }
-    setCreatedSecrets(res.data);
+    return res.data;
+  };
+
+  const createProject = async () => {
+    const data = await apiMutate('/admin/api/projects', 'POST', { name: projName, webhook_url: webhookURL, easypay_enabled: easyPayEnabled }, 'Failed to create project');
+    if (!data) return;
+    setCreatedSecrets(data);
     setProjName('');
     setWebhookURL('');
     setEasyPayEnabled(false);
     setModal('show_secrets');
-    showToast('success', `${res.data.name} created`);
-    await loadDashboard();
+    showToast('success', `${data.name} created`);
+    await refreshResources(['projects']);
   };
 
   const openEditProject = (p: any) => {
@@ -674,241 +687,120 @@ export default function AdminPage({
   };
 
   const saveEditProject = async () => {
-    const res = await safeFetchJSON(`/admin/api/projects/${editProjID}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({
-        name: editProjName,
-        webhook_url: editProjWebhook,
-        order_ttl_seconds: parseInt(editProjTTL, 10),
-        grace_period_seconds: parseInt(editProjGrace, 10),
-      }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Update failed');
-      return;
-    }
+    const data = await apiMutate(`/admin/api/projects/${editProjID}`, 'PATCH', {
+      name: editProjName, webhook_url: editProjWebhook,
+      order_ttl_seconds: parseInt(editProjTTL, 10), grace_period_seconds: parseInt(editProjGrace, 10),
+    }, 'Update failed');
+    if (!data) return;
     setModal(null);
     showToast('success', lang === 'zh' ? '项目配置已保存' : 'Project updated');
-    await loadDashboard();
+    await refreshResources(['projects']);
   };
 
   const rotateProjectSecrets = async (p: any) => {
-    const msg =
-      lang === 'zh'
-        ? `确定轮换项目 "${p.Name}" 的所有密钥吗？旧的 API Secret / Webhook Secret / EasyPay Secret 将立即失效！`
-        : `Rotate all secrets for "${p.Name}"? Existing API/Webhook/EasyPay secrets will be invalidated immediately!`;
+    const msg = lang === 'zh'
+      ? `确定轮换项目 "${p.Name}" 的所有密钥吗？旧的 API Secret / Webhook Secret / EasyPay Secret 将立即失效！`
+      : `Rotate all secrets for "${p.Name}"? Existing API/Webhook/EasyPay secrets will be invalidated immediately!`;
     if (!window.confirm(msg)) return;
-    const res = await safeFetchJSON(`/admin/api/projects/${p.ID}/rotate-secrets`, {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Rotate failed');
-      return;
-    }
-    setCreatedSecrets(res.data);
+    const data = await apiMutate(`/admin/api/projects/${p.ID}/rotate-secrets`, 'POST', undefined, 'Rotate failed');
+    if (!data) return;
+    setCreatedSecrets(data);
     setModal('show_secrets');
     showToast('success', lang === 'zh' ? '密钥已轮换，请立即保存新密钥' : 'Secrets rotated');
-    await loadDashboard();
+    await refreshResources(['projects']);
   };
 
   const toggleProjectEasyPay = async (p: any) => {
-    const res = await safeFetchJSON(`/admin/api/projects/${p.ID}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ easypay_enabled: !p.EasyPayEnabled }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Update failed');
-      return;
-    }
-    if (res.data.easypay_secret) {
-      setCreatedSecrets({
-        name: p.Name,
-        api_key: p.APIKey,
-        easypay_secret: res.data.easypay_secret,
-      });
+    const data = await apiMutate(`/admin/api/projects/${p.ID}`, 'PATCH', { easypay_enabled: !p.EasyPayEnabled }, 'Update failed');
+    if (!data) return;
+    if (data.easypay_secret) {
+      setCreatedSecrets({ name: p.Name, api_key: p.APIKey, easypay_secret: data.easypay_secret });
       setModal('show_secrets');
     }
     showToast('success', `${p.Name} EasyPay ${!p.EasyPayEnabled ? 'ON' : 'OFF'}`);
-    await loadDashboard();
+    await refreshResources(['projects']);
   };
 
   const addWallet = async () => {
-    if (!walletProjID) {
-      showToast('error', lang === 'zh' ? '请先选择所属项目' : 'Please select a project');
-      return;
-    }
-    const res = await safeFetchJSON(`/admin/api/projects/${walletProjID}/wallets`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ chain: walletChain, asset: walletAsset, address: walletAddr }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to add wallet');
-      return;
-    }
+    if (!walletProjID) return showToast('error', lang === 'zh' ? '请先选择所属项目' : 'Please select a project');
+    const data = await apiMutate(`/admin/api/projects/${walletProjID}/wallets`, 'POST', { chain: walletChain, asset: walletAsset, address: walletAddr }, 'Failed to add wallet');
+    if (!data) return;
     setWalletAddr('');
     setModal(null);
     showToast('success', `${walletChain.toUpperCase()} / ${walletAsset} added`);
-    await loadDashboard();
+    await refreshResources(['wallets']);
   };
 
   const toggleWallet = async (w: any) => {
-    const res = await safeFetchJSON(`/admin/api/wallets/${w.ID}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ is_enabled: !w.IsEnabled }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed');
-      return;
-    }
+    if (!(await apiMutate(`/admin/api/wallets/${w.ID}`, 'PATCH', { is_enabled: !w.IsEnabled }, 'Failed'))) return;
     showToast('success', lang === 'zh' ? `钱包已${!w.IsEnabled ? '启用' : '停用'}` : 'Wallet updated');
-    await loadDashboard();
+    await refreshResources(['wallets']);
   };
 
   const deleteWallet = async (w: any) => {
     if (!window.confirm(`Delete ${w.Chain.toUpperCase()}/${w.Asset} ${w.Address}?`)) return;
-    const res = await safeFetchJSON(`/admin/api/wallets/${w.ID}`, {
-      method: 'DELETE',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Delete failed');
-      return;
-    }
+    if (!(await apiMutate(`/admin/api/wallets/${w.ID}`, 'DELETE', undefined, 'Delete failed'))) return;
     showToast('success', lang === 'zh' ? '观察钱包已删除' : 'Wallet deleted');
-    await loadDashboard();
+    await refreshResources(['wallets']);
   };
 
   const createTestOrder = async () => {
-    if (!testProjID) {
-      showToast('error', lang === 'zh' ? '请先选择项目' : 'Please select a project');
-      return;
-    }
-    const res = await safeFetchJSON('/admin/api/orders/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({
-        project_id: testProjID,
-        fiat_currency: 'USD',
-        fiat_amount: testAmount,
-        chain: testChain,
-        asset: testChain ? testAsset : '',
-      }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to create test order');
-      return;
-    }
-    setTestCheckoutURL(`/checkout/${res.data.checkout_token}`);
-    showToast('success', `${res.data.order_id} created`);
-    await loadDashboard();
+    if (!testProjID) return showToast('error', lang === 'zh' ? '请先选择项目' : 'Please select a project');
+    const data = await apiMutate('/admin/api/orders/test', 'POST', {
+      project_id: testProjID, fiat_currency: 'USD', fiat_amount: testAmount,
+      chain: testChain, asset: testChain ? testAsset : '',
+    }, 'Failed to create test order');
+    if (!data) return;
+    setTestCheckoutURL(`/checkout/${data.checkout_token}`);
+    showToast('success', `${data.order_id} created`);
+    await refreshResources(['orders']);
   };
 
   const cancelOrder = async (o: any) => {
     if (!window.confirm(lang === 'zh' ? `确定取消订单 ${o.ID} 吗？` : `Cancel order ${o.ID}?`)) return;
-    const res = await safeFetchJSON(`/admin/api/orders/${o.ID}/cancel`, {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Cancel failed');
-      return;
-    }
+    if (!(await apiMutate(`/admin/api/orders/${o.ID}/cancel`, 'POST', undefined, 'Cancel failed'))) return;
     showToast('success', `${o.ID} cancelled`);
     await fetchOrders();
   };
 
   const markOrderPaid = async (o: any) => {
-    const msg =
-      lang === 'zh'
-        ? `确定人工将订单 ${o.ID} 标记为已支付并发送 Webhook 回调吗？`
-        : `Manually mark order ${o.ID} as PAID and dispatch webhook?`;
+    const msg = lang === 'zh' ? `确定人工将订单 ${o.ID} 标记为已支付并发送 Webhook 回调吗？` : `Manually mark order ${o.ID} as PAID and dispatch webhook?`;
     if (!window.confirm(msg)) return;
-    const res = await safeFetchJSON(`/admin/api/orders/${o.ID}/mark-paid`, {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Action failed');
-      return;
-    }
+    if (!(await apiMutate(`/admin/api/orders/${o.ID}/mark-paid`, 'POST', undefined, 'Action failed'))) return;
     showToast('success', `${o.ID} marked paid`);
-    await fetchOrders();
+    await refreshResources(['orders', 'webhooks']);
   };
 
   const bindOrphan = async (txID: string) => {
     const orderID = bindOrderIDs[txID];
-    if (!orderID) {
-      showToast('error', lang === 'zh' ? '请输入要关联的 Order ID' : 'Order ID is required');
-      return;
-    }
-    const res = await safeFetchJSON(`/admin/api/transactions/${txID}/bind`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ order_id: orderID }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Bind failed');
-      return;
-    }
+    if (!orderID) return showToast('error', lang === 'zh' ? '请输入要关联的 Order ID' : 'Order ID is required');
+    if (!(await apiMutate(`/admin/api/transactions/${txID}/bind`, 'POST', { order_id: orderID }, 'Bind failed'))) return;
     showToast('success', `Bound to ${orderID}`);
-    await loadDashboard();
+    await refreshResources(['orphans', 'orders', 'webhooks']);
   };
 
   const resendWebhook = async (whID: string) => {
-    const res = await safeFetchJSON(`/admin/api/webhooks/${whID}/resend`, {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Resend failed');
-      return;
-    }
+    if (!(await apiMutate(`/admin/api/webhooks/${whID}/resend`, 'POST', undefined, 'Resend failed'))) return;
     showToast('success', `Webhook ${whID} requeued`);
-    await loadDashboard();
+    await refreshResources(['webhooks']);
   };
 
   const changePassword = async () => {
-    const res = await safeFetchJSON('/admin/api/security/password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ current_password: curPass, new_password: newPass }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to update password');
-      return;
-    }
+    const data = await apiMutate('/admin/api/security/password', 'POST', { current_password: curPass, new_password: newPass }, 'Failed to update password');
+    if (!data) return;
+    if (data.csrf_token) setCsrf(data.csrf_token);
     setCurPass('');
     setNewPass('');
     showToast('success', lang === 'zh' ? '管理员密码已更新' : 'Password updated');
   };
 
   const startTOTPSetup = async () => {
-    const res = await safeFetchJSON('/admin/api/security/totp/setup', {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to setup TOTP');
-      return;
-    }
-    setTotpSetup(res.data);
+    const data = await apiMutate('/admin/api/security/totp/setup', 'POST', undefined, 'Failed to setup TOTP');
+    if (data) setTotpSetup(data);
   };
 
   const enableTOTP = async () => {
-    const res = await safeFetchJSON('/admin/api/security/totp/enable', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ code: totpVerifyCode }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Invalid 2FA code');
-      return;
-    }
+    if (!(await apiMutate('/admin/api/security/totp/enable', 'POST', { code: totpVerifyCode }, 'Invalid 2FA code'))) return;
     setTotpEnabled(true);
     setTotpSetup(null);
     setTotpVerifyCode('');
@@ -916,15 +808,9 @@ export default function AdminPage({
   };
 
   const disableTOTP = async () => {
-    const res = await safeFetchJSON('/admin/api/security/totp/disable', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ password: disableTotpPass }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to disable 2FA');
-      return;
-    }
+    const data = await apiMutate('/admin/api/security/totp/disable', 'POST', { password: disableTotpPass }, 'Failed to disable 2FA');
+    if (!data) return;
+    if (data.csrf_token) setCsrf(data.csrf_token);
     setTotpEnabled(false);
     setDisableTotpPass('');
     showToast('success', lang === 'zh' ? '2FA 已关闭' : '2FA disabled');
@@ -942,37 +828,20 @@ export default function AdminPage({
     setModal('edit_chain');
   };
 
-  const parseRPCList = (raw: string): string[] =>
-    raw
-      .split(/[\n,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+  const parseRPCList = (raw: string): string[] => raw.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
 
   const saveEditChain = async () => {
     if (!editChain) return;
     const payload: any = {
-      is_enabled: editChainEnabled,
-      rpc_urls: parseRPCList(editChainRPCs),
-      rpc_urls_set: true,
-      required_confirmations: parseInt(editChainConfs, 10),
-      reorg_lookback_blocks: parseInt(editChainLookback, 10),
+      is_enabled: editChainEnabled, rpc_urls: parseRPCList(editChainRPCs), rpc_urls_set: true,
+      required_confirmations: parseInt(editChainConfs, 10), reorg_lookback_blocks: parseInt(editChainLookback, 10),
       max_scan_block_range: parseInt(editChainMaxRange, 10),
     };
-    if (editChainAPIKey.trim() !== '') {
-      payload.api_key = editChainAPIKey.trim();
-    }
-    const res = await safeFetchJSON(`/admin/api/chains/${editChain.chain_id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to update chain');
-      return;
-    }
+    if (editChainAPIKey.trim() !== '') payload.api_key = editChainAPIKey.trim();
+    if (!(await apiMutate(`/admin/api/chains/${editChain.chain_id}`, 'PATCH', payload, 'Failed to update chain'))) return;
     setModal(null);
     showToast('success', lang === 'zh' ? `${editChain.name} 配置已热更新` : `${editChain.name} updated & reloaded`);
-    await loadDashboard();
+    await refreshResources(['chains', 'catalog', 'health']);
   };
 
   const toggleChainEnabled = async (c: ChainConfigItem) => {
@@ -982,20 +851,9 @@ export default function AdminPage({
       showToast('error', lang === 'zh' ? '请先配置至少一个 RPC 节点后再启用' : 'Configure at least one RPC URL first');
       return;
     }
-    const res = await safeFetchJSON(`/admin/api/chains/${c.chain_id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ is_enabled: next }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Update failed');
-      return;
-    }
-    showToast(
-      'success',
-      lang === 'zh' ? `${c.name} 已${next ? '启用并启动扫块' : '停用'}` : `${c.name} ${next ? 'enabled' : 'disabled'}`
-    );
-    await loadDashboard();
+    if (!(await apiMutate(`/admin/api/chains/${c.chain_id}`, 'PATCH', { is_enabled: next }, 'Update failed'))) return;
+    showToast('success', lang === 'zh' ? `${c.name} 已${next ? '启用并启动扫块' : '停用'}` : `${c.name} ${next ? 'enabled' : 'disabled'}`);
+    await refreshResources(['chains', 'catalog', 'health']);
   };
 
   const runTestChainRPC = async (chainID: string, customRPCs?: string[], customAPIKey?: string) => {
@@ -1006,9 +864,7 @@ export default function AdminPage({
       if (customRPCs && customRPCs.length > 0) body.rpc_urls = customRPCs;
       if (customAPIKey && customAPIKey.trim() !== '') body.api_key = customAPIKey.trim();
       const res = await safeFetchJSON(`/admin/api/chains/${chainID}/test-rpc`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify(body),
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body),
       });
       if (!res.ok) {
         const errText = res.data.error || 'RPC test failed';
@@ -1018,12 +874,7 @@ export default function AdminPage({
       }
       setRpcTestResult(res.data);
       if (res.data.ok) {
-        showToast(
-          'success',
-          lang === 'zh'
-            ? `RPC 连通正常 · 区块 #${res.data.latest_block} (${res.data.latency_ms}ms)`
-            : `RPC OK · Block #${res.data.latest_block} (${res.data.latency_ms}ms)`
-        );
+        showToast('success', lang === 'zh' ? `RPC 连通正常 · 区块 #${res.data.latest_block} (${res.data.latency_ms}ms)` : `RPC OK · Block #${res.data.latest_block} (${res.data.latency_ms}ms)`);
       } else {
         showToast('error', res.data.error || 'RPC unreachable');
       }
@@ -1043,134 +894,69 @@ export default function AdminPage({
   };
 
   const probeNewToken = async () => {
-    if (!addTokenChain || !newTokContract.trim()) {
-      showToast('error', lang === 'zh' ? '请先输入合约地址' : 'Enter contract address first');
-      return;
-    }
+    if (!addTokenChain || !newTokContract.trim()) return showToast('error', lang === 'zh' ? '请先输入合约地址' : 'Enter contract address first');
     setProbingToken(true);
     try {
-      const res = await safeFetchJSON(`/admin/api/chains/${addTokenChain.chain_id}/probe-token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ contract_address: newTokContract.trim() }),
-      });
-      if (!res.ok) {
-        showToast('error', res.data.error || 'Probe failed');
-        return;
-      }
-      if (res.data.symbol) setNewTokSymbol(res.data.symbol);
-      if (res.data.decimals) setNewTokDecimals(String(res.data.decimals));
-      showToast(
-        'success',
-        lang === 'zh'
-          ? `读取成功：${res.data.symbol} (${res.data.decimals} decimals)`
-          : `Detected ${res.data.symbol} (${res.data.decimals} decimals)`
-      );
+      const data = await apiMutate(`/admin/api/chains/${addTokenChain.chain_id}/probe-token`, 'POST', { contract_address: newTokContract.trim() }, 'Probe failed');
+      if (!data) return;
+      if (data.symbol) setNewTokSymbol(data.symbol);
+      if (data.decimals) setNewTokDecimals(String(data.decimals));
+      showToast('success', lang === 'zh' ? `读取成功：${data.symbol} (${data.decimals} decimals)` : `Detected ${data.symbol} (${data.decimals} decimals)`);
     } finally {
       setProbingToken(false);
     }
   };
 
   const createCustomChain = async () => {
-    const res = await safeFetchJSON('/admin/api/chains', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({
-        chain_id: newChainID.trim().toLowerCase(),
-        name: newChainName.trim(),
-        evm_chain_id: parseInt(newChainEVMID, 10),
-        token_standard: newChainStd.trim() || 'ERC-20',
-        rpc_urls: parseRPCList(newChainRPCs),
-        explorer_tx_base_url: newChainTxExp.trim(),
-        explorer_token_base_url: newChainTokExp.trim(),
-        required_confirmations: parseInt(newChainConfs, 10) || 20,
-        is_enabled: newChainEnabled,
-      }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to add chain');
-      return;
-    }
-    setNewChainID('');
-    setNewChainName('');
-    setNewChainEVMID('');
-    setNewChainRPCs('');
-    setNewChainTxExp('');
-    setNewChainTokExp('');
+    const data = await apiMutate('/admin/api/chains', 'POST', {
+      chain_id: newChainID.trim().toLowerCase(), name: newChainName.trim(),
+      evm_chain_id: parseInt(newChainEVMID, 10), token_standard: newChainStd.trim() || 'ERC-20',
+      rpc_urls: parseRPCList(newChainRPCs), explorer_tx_base_url: newChainTxExp.trim(),
+      explorer_token_base_url: newChainTokExp.trim(), required_confirmations: parseInt(newChainConfs, 10) || 20,
+      is_enabled: newChainEnabled,
+    }, 'Failed to add chain');
+    if (!data) return;
+    setNewChainID(''); setNewChainName(''); setNewChainEVMID(''); setNewChainRPCs(''); setNewChainTxExp(''); setNewChainTokExp('');
     setModal(null);
-    showToast('success', lang === 'zh' ? `公链 ${res.data.name} 已添加` : `Chain ${res.data.name} added`);
-    await loadDashboard();
+    showToast('success', lang === 'zh' ? `公链 ${data.name} 已添加` : `Chain ${data.name} added`);
+    await refreshResources(['chains', 'catalog', 'health']);
   };
 
   const createToken = async () => {
     if (!addTokenChain) return;
-    const aliases = newTokAliases
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const res = await safeFetchJSON(`/admin/api/chains/${addTokenChain.chain_id}/tokens`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({
-        symbol: newTokSymbol,
-        contract_address: newTokContract,
-        decimals: parseInt(newTokDecimals, 10),
-        aliases,
-        is_enabled: newTokEnabled,
-      }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to add token');
-      return;
-    }
+    const aliases = newTokAliases.split(',').map((s) => s.trim()).filter(Boolean);
+    const data = await apiMutate(`/admin/api/chains/${addTokenChain.chain_id}/tokens`, 'POST', {
+      symbol: newTokSymbol, contract_address: newTokContract, decimals: parseInt(newTokDecimals, 10), aliases, is_enabled: newTokEnabled,
+    }, 'Failed to add token');
+    if (!data) return;
     setModal(null);
     showToast('success', lang === 'zh' ? `${newTokSymbol.toUpperCase()} 已添加并热生效` : `Token ${newTokSymbol.toUpperCase()} added`);
-    await loadDashboard();
+    await refreshResources(['chains', 'catalog']);
   };
 
   const toggleTokenEnabled = async (tk: ChainConfigToken) => {
-    const res = await safeFetchJSON(`/admin/api/tokens/${tk.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ is_enabled: !tk.is_enabled }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Update failed');
-      return;
-    }
-    showToast(
-      'success',
-      lang === 'zh' ? `${tk.symbol} 已${!tk.is_enabled ? '启用' : '停用'}` : `${tk.symbol} ${!tk.is_enabled ? 'enabled' : 'disabled'}`
-    );
-    await loadDashboard();
+    if (!(await apiMutate(`/admin/api/tokens/${tk.id}`, 'PATCH', { is_enabled: !tk.is_enabled }, 'Update failed'))) return;
+    showToast('success', lang === 'zh' ? `${tk.symbol} 已${!tk.is_enabled ? '启用' : '停用'}` : `${tk.symbol} ${!tk.is_enabled ? 'enabled' : 'disabled'}`);
+    await refreshResources(['chains', 'catalog']);
   };
 
   const deleteToken = async (tk: ChainConfigToken) => {
-    if (!window.confirm(lang === 'zh' ? `确定删除 ${tk.chain_id.toUpperCase()} 上的 ${tk.symbol} 吗？` : `Delete ${tk.symbol} on ${tk.chain_id}?`)) {
-      return;
-    }
-    const res = await safeFetchJSON(`/admin/api/tokens/${tk.id}`, {
-      method: 'DELETE',
-      headers: { 'X-CSRF-Token': csrf },
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Delete failed');
-      return;
-    }
+    if (!window.confirm(lang === 'zh' ? `确定删除 ${tk.chain_id.toUpperCase()} 上的 ${tk.symbol} 吗？` : `Delete ${tk.symbol} on ${tk.chain_id}?`)) return;
+    if (!(await apiMutate(`/admin/api/tokens/${tk.id}`, 'DELETE', undefined, 'Delete failed'))) return;
     showToast('success', lang === 'zh' ? `${tk.symbol} 已删除` : `${tk.symbol} deleted`);
-    await loadDashboard();
+    await refreshResources(['chains', 'catalog']);
   };
 
   const parseOverridesText = (raw: string): Record<string, string> => {
     const out: Record<string, string> = {};
     for (const line of raw.split(/[\n,]+/)) {
       const trimmed = line.trim();
-      if (!trimmed) continue;
       const idx = trimmed.indexOf('=');
-      if (idx <= 0) continue;
-      const code = trimmed.slice(0, idx).trim().toUpperCase();
-      const val = trimmed.slice(idx + 1).trim();
-      if (code && val) out[code] = val;
+      if (idx > 0) {
+        const code = trimmed.slice(0, idx).trim().toUpperCase();
+        const val = trimmed.slice(idx + 1).trim();
+        if (code && val) out[code] = val;
+      }
     }
     return out;
   };
@@ -1178,59 +964,25 @@ export default function AdminPage({
   const saveRateSettings = async () => {
     const bps = parseInt(rateMarkupBps, 10);
     if (Number.isNaN(bps) || bps < -5000 || bps > 5000) {
-      showToast('error', lang === 'zh' ? '加点必须在 -5000 到 5000 bps 之间' : 'Markup must be between -5000 and 5000 bps');
-      return;
+      return showToast('error', lang === 'zh' ? '加点必须在 -5000 到 5000 bps 之间' : 'Markup must be between -5000 and 5000 bps');
     }
-    const res = await safeFetchJSON('/admin/api/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({
-        rate_markup_bps: bps,
-        rate_fixed_overrides: parseOverridesText(rateOverridesText),
-        overrides_set: true,
-      }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to save rate settings');
-      return;
-    }
+    if (!(await apiMutate('/admin/api/settings', 'PATCH', { rate_markup_bps: bps, rate_fixed_overrides: parseOverridesText(rateOverridesText), overrides_set: true }, 'Failed to save rate settings'))) return;
     showToast('success', lang === 'zh' ? '汇率配置已保存并热生效' : 'FX rate settings saved & reloaded');
-    await loadDashboard();
+    await refreshResources(['settings']);
   };
 
   const runRatePreview = async () => {
-    const res = await safeFetchJSON('/admin/api/settings/rate-preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify({ fiat_currency: previewFiat, fiat_amount: previewAmount }),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Rate preview failed');
-      return;
-    }
-    setRatePreview(res.data);
+    const data = await apiMutate('/admin/api/settings/rate-preview', 'POST', { fiat_currency: previewFiat, fiat_amount: previewAmount }, 'Rate preview failed');
+    if (data) setRatePreview(data);
   };
 
   const saveTelegramSettings = async () => {
-    const payload: any = {
-      telegram_enabled: tgEnabled,
-      telegram_chat_id: tgChatID,
-    };
-    if (tgBotToken.trim() !== '') {
-      payload.telegram_bot_token = tgBotToken.trim();
-    }
-    const res = await safeFetchJSON('/admin/api/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      showToast('error', res.data.error || 'Failed to save Telegram settings');
-      return;
-    }
+    const payload: any = { telegram_enabled: tgEnabled, telegram_chat_id: tgChatID };
+    if (tgBotToken.trim() !== '') payload.telegram_bot_token = tgBotToken.trim();
+    if (!(await apiMutate('/admin/api/settings', 'PATCH', payload, 'Failed to save Telegram settings'))) return;
     setTgBotToken('');
     showToast('success', lang === 'zh' ? 'Telegram 告警配置已保存并热生效' : 'Telegram settings saved & reloaded');
-    await loadDashboard();
+    await refreshResources(['settings']);
   };
 
   const sendTestTelegram = async () => {
@@ -1239,13 +991,10 @@ export default function AdminPage({
       const payload: any = {};
       if (tgBotToken.trim() !== '') payload.telegram_bot_token = tgBotToken.trim();
       if (tgChatID.trim() !== '') payload.telegram_chat_id = tgChatID.trim();
-      const res = await safeFetchJSON('/admin/api/settings/test-telegram', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok || !res.data.ok) {
-        showToast('error', res.data.error || 'Telegram test failed');
+      const data = await apiMutate('/admin/api/settings/test-telegram', 'POST', payload, 'Telegram test failed');
+      if (!data) return;
+      if (!data.ok) {
+        showToast('error', data.error || 'Telegram test failed');
         return;
       }
       showToast('success', lang === 'zh' ? '测试告警已发送到 Telegram！' : 'Test alert sent to Telegram!');
@@ -1364,7 +1113,12 @@ export default function AdminPage({
     security: { title: t.titleSecurity },
   };
 
-  const projectNameById = (id: string) => projects.find((p) => p.ID === id)?.Name || id;
+  const projectNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of projects) m.set(p.ID, p.Name);
+    return m;
+  }, [projects]);
+  const projectNameById = (id: string) => projectNameMap.get(id) || id;
 
   return (
     <div className="admin-shell">
@@ -1793,9 +1547,9 @@ export default function AdminPage({
                                 >
                                   {copiedKey === tk.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
                                 </button>
-                                {tk.explorer_token_url && (
+                                {safeHttpUrl(tk.explorer_token_url) && (
                                   <a
-                                    href={tk.explorer_token_url}
+                                    href={safeHttpUrl(tk.explorer_token_url)}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="btn btn-ghost btn-sm"
@@ -2326,350 +2080,150 @@ export default function AdminPage({
 
       {/* MODALS */}
       {modal === 'create_project' && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>{t.ctaNewProject}</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
-            </div>
-            <div className="modal-body">
-              <div className="field">
-                <label>{lang === 'zh' ? '项目名称（将显示在买家收银台顶部）' : 'Project Name (shown on checkout)'}</label>
-                <input className="input" value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="My SaaS Store" />
-              </div>
-              <div className="field">
-                <label>{lang === 'zh' ? '默认 Webhook 回调地址（可选）' : 'Default Webhook URL (optional)'}</label>
-                <input className="input" value={webhookURL} onChange={(e) => setWebhookURL(e.target.value)} placeholder="https://example.com/api/webhook" />
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-                <input type="checkbox" checked={easyPayEnabled} onChange={(e) => setEasyPayEnabled(e.target.checked)} />
-                {lang === 'zh' ? '启用易支付协议兼容层（独角数卡 / V2Board 独立 MD5 密钥）' : 'Enable EasyPay Compatibility (isolated MD5 secret)'}
-              </label>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button>
-              <button className="btn btn-primary" onClick={createProject}>{t.confirm}</button>
-            </div>
+        <Modal title={t.ctaNewProject} onClose={() => setModal(null)} footer={<><button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button><button className="btn btn-primary" onClick={createProject}>{t.confirm}</button></>}>
+          <div className="field">
+            <label>{lang === 'zh' ? '项目名称（将显示在买家收银台顶部）' : 'Project Name (shown on checkout)'}</label>
+            <input className="input" value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="My SaaS Store" />
           </div>
-        </div>
+          <div className="field">
+            <label>{lang === 'zh' ? '默认 Webhook 回调地址（可选）' : 'Default Webhook URL (optional)'}</label>
+            <input className="input" value={webhookURL} onChange={(e) => setWebhookURL(e.target.value)} placeholder="https://example.com/api/webhook" />
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+            <input type="checkbox" checked={easyPayEnabled} onChange={(e) => setEasyPayEnabled(e.target.checked)} />
+            {lang === 'zh' ? '启用易支付协议兼容层（独角数卡 / V2Board 独立 MD5 密钥）' : 'Enable EasyPay Compatibility (isolated MD5 secret)'}
+          </label>
+        </Modal>
       )}
 
       {modal === 'edit_project' && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>{t.editProjTitle}</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
-            </div>
-            <div className="modal-body">
-              <div className="field">
-                <label>Name</label>
-                <input className="input" value={editProjName} onChange={(e) => setEditProjName(e.target.value)} />
-              </div>
-              <div className="field">
-                <label>Webhook URL</label>
-                <input className="input" value={editProjWebhook} onChange={(e) => setEditProjWebhook(e.target.value)} placeholder="https://..." />
-              </div>
-              <div className="form-grid-2">
-                <div className="field">
-                  <label>{t.orderTTL}</label>
-                  <input className="input mono" type="number" value={editProjTTL} onChange={(e) => setEditProjTTL(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label>{t.gracePeriod}</label>
-                  <input className="input mono" type="number" value={editProjGrace} onChange={(e) => setEditProjGrace(e.target.value)} />
-                </div>
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button>
-              <button className="btn btn-primary" onClick={saveEditProject}>{t.save}</button>
-            </div>
+        <Modal title={t.editProjTitle} onClose={() => setModal(null)} footer={<><button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button><button className="btn btn-primary" onClick={saveEditProject}>{t.save}</button></>}>
+          <div className="field"><label>Name</label><input className="input" value={editProjName} onChange={(e) => setEditProjName(e.target.value)} /></div>
+          <div className="field"><label>Webhook URL</label><input className="input" value={editProjWebhook} onChange={(e) => setEditProjWebhook(e.target.value)} placeholder="https://..." /></div>
+          <div className="form-grid-2">
+            <div className="field"><label>{t.orderTTL}</label><input className="input mono" type="number" value={editProjTTL} onChange={(e) => setEditProjTTL(e.target.value)} /></div>
+            <div className="field"><label>{t.gracePeriod}</label><input className="input mono" type="number" value={editProjGrace} onChange={(e) => setEditProjGrace(e.target.value)} /></div>
           </div>
-        </div>
+        </Modal>
       )}
 
       {modal === 'show_secrets' && createdSecrets && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>{lang === 'zh' ? '保存项目密钥（仅展示一次）' : 'Save Project Secrets (Shown Once)'}</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
-            </div>
-            <div className="modal-body">
-              <div className="callout callout-warn">
-                <IconAlert size={15} />
-                <span>
-                  {lang === 'zh'
-                    ? '密钥以 AES-256-GCM 加密存储，关闭后无法再次查看明文（如丢失可在项目列表点击“轮换密钥”）。'
-                    : 'Secrets are encrypted with AES-256-GCM and shown only once. Use "Rotate Secrets" if lost.'}
-                </span>
-              </div>
-              {[
-                { k: 'api_key', label: 'API Key / EasyPay PID', val: createdSecrets.api_key },
-                { k: 'api_secret', label: 'API Secret (HMAC)', val: createdSecrets.api_secret },
-                { k: 'webhook_secret', label: 'Webhook Secret', val: createdSecrets.webhook_secret },
-                { k: 'easypay_secret', label: 'EasyPay Secret (MD5)', val: createdSecrets.easypay_secret },
-              ]
-                .filter((x) => x.val)
-                .map((item) => (
-                  <div className="copy-field" key={item.k}>
-                    <div style={{ minWidth: 0 }}>
-                      <div className="copy-field-label">{item.label}</div>
-                      <div className="copy-field-val mono" style={{ fontSize: 12 }}>{item.val}</div>
-                    </div>
-                    <button className="btn btn-secondary btn-sm" onClick={() => copyVal(item.k, item.val)}>
-                      {copiedKey === item.k ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                    </button>
-                  </div>
-                ))}
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-primary" onClick={() => setModal(null)}>{t.close}</button>
-            </div>
+        <Modal title={lang === 'zh' ? '保存项目密钥（仅展示一次）' : 'Save Project Secrets (Shown Once)'} onClose={() => setModal(null)} footer={<button className="btn btn-primary" onClick={() => setModal(null)}>{t.close}</button>}>
+          <div className="callout callout-warn">
+            <IconAlert size={15} />
+            <span>{lang === 'zh' ? '密钥以 AES-256-GCM 加密存储，关闭后无法再次查看明文（如丢失可在项目列表点击“轮换密钥”）。' : 'Secrets are encrypted with AES-256-GCM and shown only once. Use "Rotate Secrets" if lost.'}</span>
           </div>
-        </div>
+          {[
+            { k: 'api_key', label: 'API Key / EasyPay PID', val: createdSecrets.api_key },
+            { k: 'api_secret', label: 'API Secret (HMAC)', val: createdSecrets.api_secret },
+            { k: 'webhook_secret', label: 'Webhook Secret', val: createdSecrets.webhook_secret },
+            { k: 'easypay_secret', label: 'EasyPay Secret (MD5)', val: createdSecrets.easypay_secret },
+          ].filter((x) => x.val).map((item) => (
+            <div className="copy-field" key={item.k}>
+              <div style={{ minWidth: 0 }}>
+                <div className="copy-field-label">{item.label}</div>
+                <div className="copy-field-val mono" style={{ fontSize: 12 }}>{item.val}</div>
+              </div>
+              <button className="btn btn-secondary btn-sm" onClick={() => copyVal(item.k, item.val)}>
+                {copiedKey === item.k ? <IconCheck size={13} /> : <IconCopy size={13} />}
+              </button>
+            </div>
+          ))}
+        </Modal>
       )}
 
       {modal === 'add_wallet' && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>{t.ctaAddWallet}</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
+        <Modal title={t.ctaAddWallet} onClose={() => setModal(null)} footer={<><button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button><button className="btn btn-primary" onClick={addWallet}>{t.confirm}</button></>}>
+          <div className="field">
+            <label>Project</label>
+            <select className="select" value={walletProjID} onChange={(e) => setWalletProjID(e.target.value)}>
+              <option value="">-- Select --</option>
+              {projects.map((p) => <option key={p.ID} value={p.ID}>{p.Name} ({p.APIKey})</option>)}
+            </select>
+          </div>
+          <div className="form-grid-2">
+            <div className="field">
+              <label>Chain</label>
+              <select className="select" value={walletChain} onChange={(e) => handleWalletChainChange(e.target.value)}>
+                {chainCatalog.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name} ({c.token_standard}){!c.scanner_active ? (lang === 'zh' ? ' [未配RPC]' : ' [RPC Off]') : ''}</option>
+                ))}
+              </select>
             </div>
-            <div className="modal-body">
-              <div className="field">
-                <label>Project</label>
-                <select className="select" value={walletProjID} onChange={(e) => setWalletProjID(e.target.value)}>
-                  <option value="">-- Select --</option>
-                  {projects.map((p) => <option key={p.ID} value={p.ID}>{p.Name} ({p.APIKey})</option>)}
-                </select>
-              </div>
-              <div className="form-grid-2">
-                <div className="field">
-                  <label>Chain</label>
-                  <select className="select" value={walletChain} onChange={(e) => handleWalletChainChange(e.target.value)}>
-                    {chainCatalog.length > 0 ? (
-                      chainCatalog.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.token_standard}){!c.scanner_active ? (lang === 'zh' ? ' [未配RPC]' : ' [RPC Off]') : ''}
-                        </option>
-                      ))
-                    ) : (
-                      <>
-                        <option value="tron">Tron (TRC-20)</option>
-                        <option value="solana">Solana (SPL)</option>
-                        <option value="bsc">BNB Smart Chain (BEP-20)</option>
-                        <option value="base">Base (ERC-20)</option>
-                        <option value="ethereum">Ethereum (ERC-20)</option>
-                        <option value="polygon">Polygon PoS (ERC-20)</option>
-                        <option value="arbitrum">Arbitrum One (ERC-20)</option>
-                      </>
-                    )}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Asset</label>
-                  <select className="select" value={walletAsset} onChange={(e) => setWalletAsset(e.target.value)}>
-                    {(selectedWalletChainMeta?.tokens || [{ symbol: 'USDT' }, { symbol: 'USDC' }]).map((tk) => (
-                      <option key={tk.symbol} value={tk.symbol}>
-                        {tk.symbol}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {selectedWalletTokenMeta && (
-                <div className="copy-field">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="copy-field-label">
-                      {lang === 'zh' ? '对应代币合约地址' : 'Token Contract'} ({selectedWalletTokenMeta.symbol} · {selectedWalletTokenMeta.decimals} decimals)
-                    </div>
-                    <div className="copy-field-val mono" style={{ fontSize: 11.5 }}>
-                      {selectedWalletTokenMeta.contract_address}
-                    </div>
-                  </div>
-                  {selectedWalletTokenMeta.explorer_token_url && (
-                    <a
-                      href={selectedWalletTokenMeta.explorer_token_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-ghost btn-sm"
-                      style={{ textDecoration: 'none', padding: '0 6px' }}
-                    >
-                      <IconExternal size={13} />
-                    </a>
-                  )}
-                </div>
-              )}
-              {selectedWalletChainMeta && !selectedWalletChainMeta.scanner_active && (
-                <div className="callout callout-warn">
-                  <IconAlert size={15} />
-                  <span>
-                    {lang === 'zh'
-                      ? `当前未在 .env 中配置 ${selectedWalletChainMeta.name} 的 RPC 节点，该钱包保存后暂不会在买家收银台展示，配置 RPC 并重启后自动生效。`
-                      : `${selectedWalletChainMeta.name} RPC scanner is not configured in .env. This wallet will stay hidden on checkout until RPC is enabled.`}
-                  </span>
-                </div>
-              )}
-              <div className="field">
-                <label>Public Address</label>
-                <input className="input mono" value={walletAddr} onChange={(e) => setWalletAddr(e.target.value)} placeholder="Tron (T...), EVM (0x...), or Solana (Base58)" />
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button>
-              <button className="btn btn-primary" onClick={addWallet}>{t.confirm}</button>
+            <div className="field">
+              <label>Asset</label>
+              <select className="select" value={walletAsset} onChange={(e) => setWalletAsset(e.target.value)}>
+                {(selectedWalletChainMeta?.tokens || [{ symbol: 'USDT' }, { symbol: 'USDC' }]).map((tk) => (
+                  <option key={tk.symbol} value={tk.symbol}>{tk.symbol}</option>
+                ))}
+              </select>
             </div>
           </div>
-        </div>
+          {selectedWalletTokenMeta && (
+            <div className="copy-field">
+              <div style={{ minWidth: 0 }}>
+                <div className="copy-field-label">{lang === 'zh' ? '对应代币合约地址' : 'Token Contract'} ({selectedWalletTokenMeta.symbol} · {selectedWalletTokenMeta.decimals} decimals)</div>
+                <div className="copy-field-val mono" style={{ fontSize: 11.5 }}>{selectedWalletTokenMeta.contract_address}</div>
+              </div>
+              {safeHttpUrl(selectedWalletTokenMeta.explorer_token_url) && (
+                <a href={safeHttpUrl(selectedWalletTokenMeta.explorer_token_url)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{ textDecoration: 'none', padding: '0 6px' }}><IconExternal size={13} /></a>
+              )}
+            </div>
+          )}
+          {selectedWalletChainMeta && !selectedWalletChainMeta.scanner_active && (
+            <div className="callout callout-warn">
+              <IconAlert size={15} />
+              <span>{lang === 'zh' ? `当前未配置 ${selectedWalletChainMeta.name} 的 RPC 节点，配置 RPC 后自动生效。` : `${selectedWalletChainMeta.name} RPC scanner is not configured yet.`}</span>
+            </div>
+          )}
+          <div className="field">
+            <label>Public Address</label>
+            <input className="input mono" value={walletAddr} onChange={(e) => setWalletAddr(e.target.value)} placeholder="Tron (T...), EVM (0x...), or Solana (Base58)" />
+          </div>
+        </Modal>
       )}
 
       {modal === 'create_test_order' && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>{t.ctaTestOrder}</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
+        <Modal title={t.ctaTestOrder} onClose={() => setModal(null)} footer={<><button className="btn btn-secondary" onClick={() => setModal(null)}>{t.close}</button><button className="btn btn-primary" onClick={createTestOrder}>{t.confirm}</button></>}>
+          <div className="field">
+            <label>Project</label>
+            <select className="select" value={testProjID} onChange={(e) => setTestProjID(e.target.value)}>
+              <option value="">-- Select --</option>
+              {projects.map((p) => <option key={p.ID} value={p.ID}>{p.Name}</option>)}
+            </select>
+          </div>
+          <div className="field"><label>Amount (USD)</label><input className="input mono" value={testAmount} onChange={(e) => setTestAmount(e.target.value)} placeholder="19.90" /></div>
+          <div className="form-grid-2">
+            <div className="field">
+              <label>Chain (optional)</label>
+              <select className="select" value={testChain} onChange={(e) => handleTestChainChange(e.target.value)}>
+                <option value="">Payer Selects</option>
+                {chainCatalog.filter((c) => c.scanner_active).map((c) => <option key={c.id} value={c.id}>{c.name} ({c.token_standard})</option>)}
+              </select>
             </div>
-            <div className="modal-body">
-              <div className="field">
-                <label>Project</label>
-                <select className="select" value={testProjID} onChange={(e) => setTestProjID(e.target.value)}>
-                  <option value="">-- Select --</option>
-                  {projects.map((p) => <option key={p.ID} value={p.ID}>{p.Name}</option>)}
-                </select>
-              </div>
-              <div className="field">
-                <label>Amount (USD)</label>
-                <input className="input mono" value={testAmount} onChange={(e) => setTestAmount(e.target.value)} placeholder="19.90" />
-              </div>
-              <div className="form-grid-2">
-                <div className="field">
-                  <label>Chain (optional)</label>
-                  <select className="select" value={testChain} onChange={(e) => handleTestChainChange(e.target.value)}>
-                    <option value="">Payer Selects</option>
-                    {chainCatalog.length > 0 ? (
-                      chainCatalog
-                        .filter((c) => c.scanner_active)
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} ({c.token_standard})
-                          </option>
-                        ))
-                    ) : (
-                      <>
-                        <option value="tron">Tron</option>
-                        <option value="solana">Solana</option>
-                        <option value="bsc">BSC</option>
-                        <option value="base">Base</option>
-                        <option value="ethereum">Ethereum</option>
-                        <option value="polygon">Polygon</option>
-                        <option value="arbitrum">Arbitrum</option>
-                      </>
-                    )}
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Asset</label>
-                  <select className="select" value={testAsset} onChange={(e) => setTestAsset(e.target.value)} disabled={!testChain}>
-                    {(selectedTestChainMeta?.tokens || [{ symbol: 'USDT' }, { symbol: 'USDC' }]).map((tk) => (
-                      <option key={tk.symbol} value={tk.symbol}>
-                        {tk.symbol}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {testCheckoutURL && (
-                <div className="callout callout-success" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>Checkout Ready!</span>
-                  <a href={testCheckoutURL} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm" style={{ textDecoration: 'none' }}>
-                    {t.openCheckout} <IconExternal size={12} />
-                  </a>
-                </div>
-              )}
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setModal(null)}>{t.close}</button>
-              <button className="btn btn-primary" onClick={createTestOrder}>{t.confirm}</button>
+            <div className="field">
+              <label>Asset</label>
+              <select className="select" value={testAsset} onChange={(e) => setTestAsset(e.target.value)} disabled={!testChain}>
+                {(selectedTestChainMeta?.tokens || [{ symbol: 'USDT' }, { symbol: 'USDC' }]).map((tk) => <option key={tk.symbol} value={tk.symbol}>{tk.symbol}</option>)}
+              </select>
             </div>
           </div>
-        </div>
+          {testCheckoutURL && (
+            <div className="callout callout-success" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Checkout Ready!</span>
+              <a href={testCheckoutURL} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm" style={{ textDecoration: 'none' }}>{t.openCheckout} <IconExternal size={12} /></a>
+            </div>
+          )}
+        </Modal>
       )}
 
       {modal === 'edit_chain' && editChain && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>
-                {lang === 'zh' ? `配置 ${editChain.name} (${editChain.token_standard})` : `Configure ${editChain.name}`}
-              </h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
-            </div>
-            <div className="modal-body">
-              <div className="field">
-                <label>{lang === 'zh' ? 'RPC 节点列表（每行一个，支持自动故障切换）' : 'RPC URLs (one per line, auto-failover)'}</label>
-                <textarea
-                  className="input mono"
-                  rows={3}
-                  style={{ height: 'auto', padding: '8px 10px', fontSize: 12 }}
-                  value={editChainRPCs}
-                  onChange={(e) => setEditChainRPCs(e.target.value)}
-                  placeholder="https://..."
-                />
-              </div>
-              {editChain.family === 'tron' && (
-                <div className="field">
-                  <label>
-                    TronGrid API Key{' '}
-                    {editChain.has_api_key ? (lang === 'zh' ? '（已加密存储，留空保持不变）' : '(saved encrypted; leave blank to keep)') : '(optional)'}
-                  </label>
-                  <input
-                    className="input mono"
-                    type="password"
-                    value={editChainAPIKey}
-                    onChange={(e) => setEditChainAPIKey(e.target.value)}
-                    placeholder="TRON-PRO-API-KEY"
-                  />
-                </div>
-              )}
-              <div className="form-grid-3">
-                <div className="field">
-                  <label>{lang === 'zh' ? '确认数' : 'Confirmations'}</label>
-                  <input className="input mono" type="number" value={editChainConfs} onChange={(e) => setEditChainConfs(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? 'Reorg 回溯块' : 'Reorg Lookback'}</label>
-                  <input className="input mono" type="number" value={editChainLookback} onChange={(e) => setEditChainLookback(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? '单次扫块跨度' : 'Max Scan Range'}</label>
-                  <input className="input mono" type="number" value={editChainMaxRange} onChange={(e) => setEditChainMaxRange(e.target.value)} />
-                </div>
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-                <input type="checkbox" checked={editChainEnabled} onChange={(e) => setEditChainEnabled(e.target.checked)} />
-                {lang === 'zh' ? '启用该链（保存后立即热启动扫块器并开放收银台）' : 'Enable this chain (hot-reloads scanner immediately)'}
-              </label>
-              {rpcTestResult && (
-                <div className={`callout ${rpcTestResult.ok ? 'callout-success' : 'callout-danger'}`}>
-                  {rpcTestResult.ok ? <IconCheck size={15} /> : <IconAlert size={15} />}
-                  <span>
-                    {rpcTestResult.ok
-                      ? `${lang === 'zh' ? '连通成功 · 最新区块' : 'Connected · Latest block'} #${rpcTestResult.latest_block} (${rpcTestResult.latency_ms}ms)`
-                      : rpcTestResult.error}
-                  </span>
-                </div>
-              )}
-            </div>
-            <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
-              <button
-                className="btn btn-secondary"
-                disabled={rpcTesting}
-                onClick={() => runTestChainRPC(editChain.chain_id, parseRPCList(editChainRPCs), editChainAPIKey)}
-              >
+        <Modal
+          title={lang === 'zh' ? `配置 ${editChain.name} (${editChain.token_standard})` : `Configure ${editChain.name}`}
+          onClose={() => setModal(null)}
+          footer={
+            <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
+              <button className="btn btn-secondary" disabled={rpcTesting} onClick={() => runTestChainRPC(editChain.chain_id, parseRPCList(editChainRPCs), editChainAPIKey)}>
                 {rpcTesting ? (lang === 'zh' ? '测试中...' : 'Testing...') : (lang === 'zh' ? '测试 RPC 连通性' : 'Test RPC')}
               </button>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -2677,137 +2231,78 @@ export default function AdminPage({
                 <button className="btn btn-primary" onClick={saveEditChain}>{t.save}</button>
               </div>
             </div>
+          }
+        >
+          <div className="field">
+            <label>{lang === 'zh' ? 'RPC 节点列表（每行一个，支持自动故障切换）' : 'RPC URLs (one per line, auto-failover)'}</label>
+            <textarea className="input mono" rows={3} style={{ height: 'auto', padding: '8px 10px', fontSize: 12 }} value={editChainRPCs} onChange={(e) => setEditChainRPCs(e.target.value)} placeholder="https://..." />
           </div>
-        </div>
+          {editChain.family === 'tron' && (
+            <div className="field">
+              <label>TronGrid API Key {editChain.has_api_key ? (lang === 'zh' ? '（已加密存储，留空保持不变）' : '(saved encrypted; leave blank to keep)') : '(optional)'}</label>
+              <input className="input mono" type="password" value={editChainAPIKey} onChange={(e) => setEditChainAPIKey(e.target.value)} placeholder="TRON-PRO-API-KEY" />
+            </div>
+          )}
+          <div className="form-grid-3">
+            <div className="field"><label>{lang === 'zh' ? '确认数' : 'Confirmations'}</label><input className="input mono" type="number" value={editChainConfs} onChange={(e) => setEditChainConfs(e.target.value)} /></div>
+            <div className="field"><label>{lang === 'zh' ? 'Reorg 回溯块' : 'Reorg Lookback'}</label><input className="input mono" type="number" value={editChainLookback} onChange={(e) => setEditChainLookback(e.target.value)} /></div>
+            <div className="field"><label>{lang === 'zh' ? '单次扫块跨度' : 'Max Scan Range'}</label><input className="input mono" type="number" value={editChainMaxRange} onChange={(e) => setEditChainMaxRange(e.target.value)} /></div>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+            <input type="checkbox" checked={editChainEnabled} onChange={(e) => setEditChainEnabled(e.target.checked)} />
+            {lang === 'zh' ? '启用该链（保存后立即热启动扫块器并开放收银台）' : 'Enable this chain (hot-reloads scanner immediately)'}
+          </label>
+          {rpcTestResult && (
+            <div className={`callout ${rpcTestResult.ok ? 'callout-success' : 'callout-danger'}`}>
+              {rpcTestResult.ok ? <IconCheck size={15} /> : <IconAlert size={15} />}
+              <span>{rpcTestResult.ok ? `${lang === 'zh' ? '连通成功 · 最新区块' : 'Connected · Latest block'} #${rpcTestResult.latest_block} (${rpcTestResult.latency_ms}ms)` : rpcTestResult.error}</span>
+            </div>
+          )}
+        </Modal>
       )}
 
       {modal === 'add_token' && addTokenChain && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>
-                {lang === 'zh' ? `添加稳定币到 ${addTokenChain.name}` : `Add Token to ${addTokenChain.name}`}
-              </h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
-            </div>
-            <div className="modal-body">
-              <div className="form-grid-2">
-                <div className="field">
-                  <label>{lang === 'zh' ? '代币符号 (Symbol)' : 'Symbol'}</label>
-                  <input className="input mono" value={newTokSymbol} onChange={(e) => setNewTokSymbol(e.target.value)} placeholder="USDC / DAI / FDUSD" />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? '精度 (Decimals)' : 'Decimals'}</label>
-                  <input className="input mono" type="number" value={newTokDecimals} onChange={(e) => setNewTokDecimals(e.target.value)} placeholder="6 or 18" />
-                </div>
-              </div>
-              <div className="field">
-                <label>{lang === 'zh' ? '合约地址 (Contract Address)' : 'Contract Address'}</label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    className="input mono"
-                    style={{ flex: 1 }}
-                    value={newTokContract}
-                    onChange={(e) => setNewTokContract(e.target.value)}
-                    placeholder={
-                      addTokenChain.family === 'tron'
-                        ? 'T... (34 chars Base58)'
-                        : addTokenChain.family === 'solana'
-                          ? 'SPL Mint address (Base58, 32-44 chars)'
-                          : '0x... (42 chars hex)'
-                    }
-                  />
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    disabled={probingToken || !addTokenChain.rpc_urls.length}
-                    onClick={probeNewToken}
-                    title={lang === 'zh' ? '通过链上 RPC 自动读取 symbol() 和 decimals() 防填错' : 'Query symbol() and decimals() via RPC'}
-                  >
-                    {probingToken ? (lang === 'zh' ? '读取中...' : 'Probing...') : (lang === 'zh' ? '自动读取' : 'Auto-detect')}
-                  </button>
-                </div>
-              </div>
-              <div className="field">
-                <label>{lang === 'zh' ? '兼容别名（可选，逗号分隔，如 USDT）' : 'Aliases (optional, comma-separated)'}</label>
-                <input className="input mono" value={newTokAliases} onChange={(e) => setNewTokAliases(e.target.value)} placeholder="USDT" />
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-                <input type="checkbox" checked={newTokEnabled} onChange={(e) => setNewTokEnabled(e.target.checked)} />
-                {lang === 'zh' ? '立即启用该代币' : 'Enable token immediately'}
-              </label>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button>
-              <button className="btn btn-primary" onClick={createToken}>{t.confirm}</button>
+        <Modal title={lang === 'zh' ? `添加稳定币到 ${addTokenChain.name}` : `Add Token to ${addTokenChain.name}`} onClose={() => setModal(null)} footer={<><button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button><button className="btn btn-primary" onClick={createToken}>{t.confirm}</button></>}>
+          <div className="form-grid-2">
+            <div className="field"><label>{lang === 'zh' ? '代币符号 (Symbol)' : 'Symbol'}</label><input className="input mono" value={newTokSymbol} onChange={(e) => setNewTokSymbol(e.target.value)} placeholder="USDC / DAI / FDUSD" /></div>
+            <div className="field"><label>{lang === 'zh' ? '精度 (Decimals)' : 'Decimals'}</label><input className="input mono" type="number" value={newTokDecimals} onChange={(e) => setNewTokDecimals(e.target.value)} placeholder="6 or 18" /></div>
+          </div>
+          <div className="field">
+            <label>{lang === 'zh' ? '合约地址 (Contract Address)' : 'Contract Address'}</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="input mono" style={{ flex: 1 }} value={newTokContract} onChange={(e) => setNewTokContract(e.target.value)} placeholder={addTokenChain.family === 'tron' ? 'T... (34 chars Base58)' : addTokenChain.family === 'solana' ? 'SPL Mint address (Base58)' : '0x... (42 chars hex)'} />
+              <button className="btn btn-secondary btn-sm" disabled={probingToken || !addTokenChain.rpc_urls.length} onClick={probeNewToken}>{probingToken ? (lang === 'zh' ? '读取中...' : 'Probing...') : (lang === 'zh' ? '自动读取' : 'Auto-detect')}</button>
             </div>
           </div>
-        </div>
+          <div className="field"><label>{lang === 'zh' ? '兼容别名（可选，逗号分隔，如 USDT）' : 'Aliases (optional, comma-separated)'}</label><input className="input mono" value={newTokAliases} onChange={(e) => setNewTokAliases(e.target.value)} placeholder="USDT" /></div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+            <input type="checkbox" checked={newTokEnabled} onChange={(e) => setNewTokEnabled(e.target.checked)} />
+            {lang === 'zh' ? '立即启用该代币' : 'Enable token immediately'}
+          </label>
+        </Modal>
       )}
 
       {modal === 'add_chain' && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: 15.5 }}>{lang === 'zh' ? '新增自定义 EVM 公链' : 'Add Custom EVM Chain'}</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
-            </div>
-            <div className="modal-body">
-              <div className="form-grid-2">
-                <div className="field">
-                  <label>{lang === 'zh' ? '链 ID（唯一标识）' : 'Chain ID (slug)'}</label>
-                  <input className="input mono" value={newChainID} onChange={(e) => setNewChainID(e.target.value)} placeholder="optimism" />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? '显示名称' : 'Display Name'}</label>
-                  <input className="input" value={newChainName} onChange={(e) => setNewChainName(e.target.value)} placeholder="OP Mainnet" />
-                </div>
-              </div>
-              <div className="form-grid-3">
-                <div className="field">
-                  <label>EVM Chain ID</label>
-                  <input className="input mono" type="number" value={newChainEVMID} onChange={(e) => setNewChainEVMID(e.target.value)} placeholder="10" />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? '代币标准' : 'Standard'}</label>
-                  <input className="input mono" value={newChainStd} onChange={(e) => setNewChainStd(e.target.value)} placeholder="ERC-20" />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? '确认数' : 'Confirmations'}</label>
-                  <input className="input mono" type="number" value={newChainConfs} onChange={(e) => setNewChainConfs(e.target.value)} placeholder="20" />
-                </div>
-              </div>
-              <div className="field">
-                <label>{lang === 'zh' ? 'RPC 节点列表（每行一个）' : 'RPC URLs (one per line)'}</label>
-                <textarea
-                  className="input mono"
-                  rows={2}
-                  style={{ height: 'auto', padding: '8px 10px', fontSize: 12 }}
-                  value={newChainRPCs}
-                  onChange={(e) => setNewChainRPCs(e.target.value)}
-                  placeholder="https://mainnet.optimism.io"
-                />
-              </div>
-              <div className="form-grid-2">
-                <div className="field">
-                  <label>{lang === 'zh' ? '交易浏览器前缀（可选）' : 'Tx Explorer Prefix'}</label>
-                  <input className="input mono" value={newChainTxExp} onChange={(e) => setNewChainTxExp(e.target.value)} placeholder="https://optimistic.etherscan.io/tx/" />
-                </div>
-                <div className="field">
-                  <label>{lang === 'zh' ? '合约浏览器前缀（可选）' : 'Token Explorer Prefix'}</label>
-                  <input className="input mono" value={newChainTokExp} onChange={(e) => setNewChainTokExp(e.target.value)} placeholder="https://optimistic.etherscan.io/token/" />
-                </div>
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-                <input type="checkbox" checked={newChainEnabled} onChange={(e) => setNewChainEnabled(e.target.checked)} />
-                {lang === 'zh' ? '立即启用并启动扫块' : 'Enable and start scanner immediately'}
-              </label>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button>
-              <button className="btn btn-primary" onClick={createCustomChain}>{t.confirm}</button>
-            </div>
+        <Modal title={lang === 'zh' ? '新增自定义 EVM 公链' : 'Add Custom EVM Chain'} onClose={() => setModal(null)} footer={<><button className="btn btn-secondary" onClick={() => setModal(null)}>{t.cancel}</button><button className="btn btn-primary" onClick={createCustomChain}>{t.confirm}</button></>}>
+          <div className="form-grid-2">
+            <div className="field"><label>{lang === 'zh' ? '链 ID（唯一标识）' : 'Chain ID (slug)'}</label><input className="input mono" value={newChainID} onChange={(e) => setNewChainID(e.target.value)} placeholder="optimism" /></div>
+            <div className="field"><label>{lang === 'zh' ? '显示名称' : 'Display Name'}</label><input className="input" value={newChainName} onChange={(e) => setNewChainName(e.target.value)} placeholder="OP Mainnet" /></div>
           </div>
-        </div>
+          <div className="form-grid-3">
+            <div className="field"><label>EVM Chain ID</label><input className="input mono" type="number" value={newChainEVMID} onChange={(e) => setNewChainEVMID(e.target.value)} placeholder="10" /></div>
+            <div className="field"><label>{lang === 'zh' ? '代币标准' : 'Standard'}</label><input className="input mono" value={newChainStd} onChange={(e) => setNewChainStd(e.target.value)} placeholder="ERC-20" /></div>
+            <div className="field"><label>{lang === 'zh' ? '确认数' : 'Confirmations'}</label><input className="input mono" type="number" value={newChainConfs} onChange={(e) => setNewChainConfs(e.target.value)} placeholder="20" /></div>
+          </div>
+          <div className="field"><label>{lang === 'zh' ? 'RPC 节点列表（每行一个）' : 'RPC URLs (one per line)'}</label><textarea className="input mono" rows={2} style={{ height: 'auto', padding: '8px 10px', fontSize: 12 }} value={newChainRPCs} onChange={(e) => setNewChainRPCs(e.target.value)} placeholder="https://mainnet.optimism.io" /></div>
+          <div className="form-grid-2">
+            <div className="field"><label>{lang === 'zh' ? '交易浏览器前缀（可选）' : 'Tx Explorer Prefix'}</label><input className="input mono" value={newChainTxExp} onChange={(e) => setNewChainTxExp(e.target.value)} placeholder="https://optimistic.etherscan.io/tx/" /></div>
+            <div className="field"><label>{lang === 'zh' ? '合约浏览器前缀（可选）' : 'Token Explorer Prefix'}</label><input className="input mono" value={newChainTokExp} onChange={(e) => setNewChainTokExp(e.target.value)} placeholder="https://optimistic.etherscan.io/token/" /></div>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+            <input type="checkbox" checked={newChainEnabled} onChange={(e) => setNewChainEnabled(e.target.checked)} />
+            {lang === 'zh' ? '立即启用并启动扫块' : 'Enable and start scanner immediately'}
+          </label>
+        </Modal>
       )}
 
       {/* Floating Toast */}

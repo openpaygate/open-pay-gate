@@ -15,10 +15,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build Frontend SPA
+      - name: Typecheck & Build Frontend SPA
         working-directory: web
         run: |
-          npm install
+          npm ci
+          npx tsc --noEmit
           npm run build
 
       - uses: actions/setup-go@v5
@@ -27,8 +28,8 @@ jobs:
 
       - name: Run Go Tests
         run: |
-          go mod tidy
-          go test -v -race ./...
+          go vet ./...
+          go test -v -race -count=1 ./...
 
       - name: Build Pure-Go Static Binary
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o openpaygate ./cmd/server

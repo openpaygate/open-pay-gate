@@ -1,13 +1,16 @@
-import React, { useEffect, useState } from 'react';
-import AdminPage from './AdminPage';
-import CheckoutPage from './CheckoutPage';
-import { DemoBanner, DemoLandingPage, DemoLang, useDemoRuntime } from './DemoComponents';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { DemoBanner, DemoLang, useDemoRuntime } from './lib/demoRuntime';
+
+const AdminPage = lazy(() => import('./AdminPage'));
+const CheckoutPage = lazy(() => import('./CheckoutPage'));
+const DemoLandingPage = lazy(() =>
+  import('./DemoComponents').then((m) => ({ default: m.DemoLandingPage }))
+);
 
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('opg_theme');
-    return saved === 'dark' ? 'dark' : 'light';
-  });
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem('opg_theme') === 'dark' ? 'dark' : 'light'
+  );
   const [lang, setLang] = useState<DemoLang>(() => {
     const saved = localStorage.getItem('opg_lang') || localStorage.getItem('opg_admin_lang');
     if (saved === 'zh' || saved === 'en') return saved;
@@ -34,7 +37,7 @@ export default function App() {
   if (path.startsWith('/checkout/')) {
     const token = path.replace('/checkout/', '').split('/')[0];
     return (
-      <>
+      <Suspense fallback={null}>
         {runtime && <DemoBanner runtime={runtime} lang={lang} />}
         <CheckoutPage
           token={token}
@@ -44,13 +47,13 @@ export default function App() {
           lang={lang}
           onToggleLang={toggleLang}
         />
-      </>
+      </Suspense>
     );
   }
 
   if (demoMode && (path === '/' || path === '')) {
     return (
-      <>
+      <Suspense fallback={null}>
         {runtime && <DemoBanner runtime={runtime} lang={lang} />}
         <DemoLandingPage
           runtime={runtime!}
@@ -59,7 +62,7 @@ export default function App() {
           lang={lang}
           onToggleLang={toggleLang}
         />
-      </>
+      </Suspense>
     );
   }
 
@@ -68,9 +71,9 @@ export default function App() {
   }
 
   return (
-    <>
+    <Suspense fallback={null}>
       {runtime && <DemoBanner runtime={runtime} lang={lang} />}
       <AdminPage theme={theme} onToggleTheme={toggleTheme} demoMode={demoMode} />
-    </>
+    </Suspense>
   );
 }

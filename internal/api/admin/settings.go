@@ -11,6 +11,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/openpaygate/openpaygate/internal/api/httputil"
 	"github.com/openpaygate/openpaygate/internal/domain"
 	"github.com/openpaygate/openpaygate/internal/notify"
 	"github.com/openpaygate/openpaygate/internal/security"
@@ -97,7 +98,7 @@ func (h *Handler) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		TelegramBotToken   *string           `json:"telegram_bot_token"` // nil = keep, "" = clear, non-empty = update
 		TelegramChatID     *string           `json:"telegram_chat_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httputil.DecodeJSON(w, r, &req, 32<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -173,7 +174,7 @@ func (h *Handler) previewExchangeRate(w http.ResponseWriter, r *http.Request) {
 		FiatCurrency string `json:"fiat_currency"`
 		FiatAmount   string `json:"fiat_amount"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httputil.DecodeJSON(w, r, &req, 32<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -218,7 +219,7 @@ func (h *Handler) testTelegramAlert(w http.ResponseWriter, r *http.Request) {
 		TelegramBotToken *string `json:"telegram_bot_token"`
 		TelegramChatID   *string `json:"telegram_chat_id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = httputil.DecodeJSON(w, r, &req, 16<<10)
 
 	rs, err := LoadRuntimeSettings(r.Context(), h.store, h.masterKey)
 	if err != nil {

@@ -4,11 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
+	"sync/atomic"
 
-	"github.com/btcsuite/btcd/btcutil/base58"
-	ethcommon "github.com/ethereum/go-ethereum/common"
-	solanago "github.com/gagliardetto/solana-go"
 	"github.com/shopspring/decimal"
 )
 
@@ -43,278 +40,175 @@ type ChainMeta struct {
 	Tokens                map[string]TokenMeta
 }
 
-var defaultRegistry = map[string]ChainMeta{
-	"tron": {
-		ID:                    "tron",
-		Name:                  "Tron",
-		Family:                FamilyTron,
-		TokenStandard:         "TRC-20",
-		ExplorerTxBaseURL:     "https://tronscan.org/#/transaction/",
-		ExplorerTokenBaseURL:  "https://tronscan.org/#/token20/",
-		RequiredConfirmations: 19,
-		ReorgLookbackBlocks:   20,
-		MaxScanBlockRange:     50,
-		IsEnabled:             true,
+type chainEntry struct {
+	meta       ChainMeta
+	aliasToSym map[string]string // deterministic uppercase alias -> canonical symbol
+}
+
+type registrySnapshot struct {
+	byID  map[string]chainEntry
+	order []string
+	list  []ChainMeta // pre-built read-only slice in display order
+}
+
+var defaultChains = []ChainMeta{
+	{
+		ID: "tron", Name: "Tron", Family: FamilyTron, TokenStandard: "TRC-20",
+		ExplorerTxBaseURL: "https://tronscan.org/#/transaction/", ExplorerTokenBaseURL: "https://tronscan.org/#/token20/",
+		RequiredConfirmations: 19, ReorgLookbackBlocks: 20, MaxScanBlockRange: 50, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDT": {
-				Symbol:          "USDT",
-				ContractAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
+			"USDT": {Symbol: "USDT", ContractAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", Decimals: 6, IsEnabled: true},
 		},
 	},
-	"solana": {
-		ID:                    "solana",
-		Name:                  "Solana",
-		Family:                FamilySolana,
-		TokenStandard:         "SPL",
-		ExplorerTxBaseURL:     "https://solscan.io/tx/",
-		ExplorerTokenBaseURL:  "https://solscan.io/token/",
-		RequiredConfirmations: 32,
-		ReorgLookbackBlocks:   64,
-		MaxScanBlockRange:     1000,
-		IsEnabled:             true,
+	{
+		ID: "solana", Name: "Solana", Family: FamilySolana, TokenStandard: "SPL",
+		ExplorerTxBaseURL: "https://solscan.io/tx/", ExplorerTokenBaseURL: "https://solscan.io/token/",
+		RequiredConfirmations: 32, ReorgLookbackBlocks: 64, MaxScanBlockRange: 1000, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDC": {
-				Symbol:          "USDC",
-				ContractAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
-			"USDT": {
-				Symbol:          "USDT",
-				ContractAddress: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
+			"USDC": {Symbol: "USDC", ContractAddress: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", Decimals: 6, IsEnabled: true},
+			"USDT": {Symbol: "USDT", ContractAddress: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", Decimals: 6, IsEnabled: true},
 		},
 	},
-	"bsc": {
-		ID:                    "bsc",
-		Name:                  "BNB Smart Chain",
-		Family:                FamilyEVM,
-		TokenStandard:         "BEP-20",
-		EVMChainID:            56,
-		ExplorerTxBaseURL:     "https://bscscan.com/tx/",
-		ExplorerTokenBaseURL:  "https://bscscan.com/token/",
-		RequiredConfirmations: 15,
-		ReorgLookbackBlocks:   20,
-		MaxScanBlockRange:     200,
-		IsEnabled:             true,
+	{
+		ID: "bsc", Name: "BNB Smart Chain", Family: FamilyEVM, TokenStandard: "BEP-20", EVMChainID: 56,
+		ExplorerTxBaseURL: "https://bscscan.com/tx/", ExplorerTokenBaseURL: "https://bscscan.com/token/",
+		RequiredConfirmations: 15, ReorgLookbackBlocks: 20, MaxScanBlockRange: 200, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDT": {
-				Symbol:          "USDT",
-				ContractAddress: "0x55d398326f99059ff775485246999027b3197955",
-				Decimals:        18,
-				IsEnabled:       true,
-			},
-			"USDC": {
-				Symbol:          "USDC",
-				ContractAddress: "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
-				Decimals:        18,
-				IsEnabled:       true,
-			},
+			"USDT": {Symbol: "USDT", ContractAddress: "0x55d398326f99059ff775485246999027b3197955", Decimals: 18, IsEnabled: true},
+			"USDC": {Symbol: "USDC", ContractAddress: "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", Decimals: 18, IsEnabled: true},
 		},
 	},
-	"base": {
-		ID:                    "base",
-		Name:                  "Base",
-		Family:                FamilyEVM,
-		TokenStandard:         "ERC-20",
-		EVMChainID:            8453,
-		ExplorerTxBaseURL:     "https://basescan.org/tx/",
-		ExplorerTokenBaseURL:  "https://basescan.org/token/",
-		RequiredConfirmations: 20,
-		ReorgLookbackBlocks:   25,
-		MaxScanBlockRange:     500,
-		IsEnabled:             true,
+	{
+		ID: "base", Name: "Base", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 8453,
+		ExplorerTxBaseURL: "https://basescan.org/tx/", ExplorerTokenBaseURL: "https://basescan.org/token/",
+		RequiredConfirmations: 12, ReorgLookbackBlocks: 20, MaxScanBlockRange: 200, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDC": {
-				Symbol:          "USDC",
-				ContractAddress: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
+			"USDC": {Symbol: "USDC", ContractAddress: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", Decimals: 6, IsEnabled: true},
 		},
 	},
-	"ethereum": {
-		ID:                    "ethereum",
-		Name:                  "Ethereum",
-		Family:                FamilyEVM,
-		TokenStandard:         "ERC-20",
-		EVMChainID:            1,
-		ExplorerTxBaseURL:     "https://etherscan.io/tx/",
-		ExplorerTokenBaseURL:  "https://etherscan.io/token/",
-		RequiredConfirmations: 20,
-		ReorgLookbackBlocks:   25,
-		MaxScanBlockRange:     200,
-		IsEnabled:             true,
+	{
+		ID: "polygon", Name: "Polygon PoS", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 137,
+		ExplorerTxBaseURL: "https://polygonscan.com/tx/", ExplorerTokenBaseURL: "https://polygonscan.com/token/",
+		RequiredConfirmations: 30, ReorgLookbackBlocks: 64, MaxScanBlockRange: 200, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDT": {
-				Symbol:          "USDT",
-				ContractAddress: "0xdac17f958d2ee523a2206206994597c13d831ec7",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
-			"USDC": {
-				Symbol:          "USDC",
-				ContractAddress: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
+			"USDT0": {Symbol: "USDT0", Aliases: []string{"USDT"}, ContractAddress: "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", Decimals: 6, IsEnabled: true},
+			"USDC":  {Symbol: "USDC", ContractAddress: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", Decimals: 6, IsEnabled: true},
 		},
 	},
-	"polygon": {
-		ID:                    "polygon",
-		Name:                  "Polygon PoS",
-		Family:                FamilyEVM,
-		TokenStandard:         "ERC-20",
-		EVMChainID:            137,
-		ExplorerTxBaseURL:     "https://polygonscan.com/tx/",
-		ExplorerTokenBaseURL:  "https://polygonscan.com/token/",
-		RequiredConfirmations: 64,
-		ReorgLookbackBlocks:   128,
-		MaxScanBlockRange:     200,
-		IsEnabled:             true,
+	{
+		ID: "arbitrum", Name: "Arbitrum One", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 42161,
+		ExplorerTxBaseURL: "https://arbiscan.io/tx/", ExplorerTokenBaseURL: "https://arbiscan.io/token/",
+		RequiredConfirmations: 12, ReorgLookbackBlocks: 20, MaxScanBlockRange: 200, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDC": {
-				Symbol:          "USDC",
-				ContractAddress: "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
-			"USDT0": {
-				Symbol:          "USDT0",
-				Aliases:         []string{"USDT"},
-				ContractAddress: "0xc2132d05d31c914a87c6611c10748aeb04b58e8f",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
+			"USDT0": {Symbol: "USDT0", Aliases: []string{"USDT"}, ContractAddress: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", Decimals: 6, IsEnabled: true},
+			"USDC":  {Symbol: "USDC", ContractAddress: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", Decimals: 6, IsEnabled: true},
 		},
 	},
-	"arbitrum": {
-		ID:                    "arbitrum",
-		Name:                  "Arbitrum One",
-		Family:                FamilyEVM,
-		TokenStandard:         "ERC-20",
-		EVMChainID:            42161,
-		ExplorerTxBaseURL:     "https://arbiscan.io/tx/",
-		ExplorerTokenBaseURL:  "https://arbiscan.io/token/",
-		RequiredConfirmations: 20,
-		ReorgLookbackBlocks:   25,
-		MaxScanBlockRange:     500,
-		IsEnabled:             true,
+	{
+		ID: "ethereum", Name: "Ethereum", Family: FamilyEVM, TokenStandard: "ERC-20", EVMChainID: 1,
+		ExplorerTxBaseURL: "https://etherscan.io/tx/", ExplorerTokenBaseURL: "https://etherscan.io/token/",
+		RequiredConfirmations: 12, ReorgLookbackBlocks: 12, MaxScanBlockRange: 100, IsEnabled: true,
 		Tokens: map[string]TokenMeta{
-			"USDC": {
-				Symbol:          "USDC",
-				ContractAddress: "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
-			"USDT0": {
-				Symbol:          "USDT0",
-				Aliases:         []string{"USDT"},
-				ContractAddress: "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9",
-				Decimals:        6,
-				IsEnabled:       true,
-			},
+			"USDT": {Symbol: "USDT", ContractAddress: "0xdAC17F958D2ee523a2206206994597C13D831ec7", Decimals: 6, IsEnabled: true},
+			"USDC": {Symbol: "USDC", ContractAddress: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", Decimals: 6, IsEnabled: true},
 		},
 	},
 }
 
-var defaultChainOrder = []string{"tron", "solana", "bsc", "base", "ethereum", "polygon", "arbitrum"}
-
-var (
-	registryMu     sync.RWMutex
-	activeRegistry map[string]ChainMeta
-	activeOrder    []string
-)
+var activeSnap atomic.Pointer[registrySnapshot]
 
 func init() {
 	ResetDefaultRegistry()
 }
 
-func cloneChainMeta(cm ChainMeta) ChainMeta {
-	cp := cm
-	cp.Tokens = make(map[string]TokenMeta, len(cm.Tokens))
-	for k, v := range cm.Tokens {
-		tv := v
-		if norm, err := NormalizeAddressByFamily(cm.Family, tv.ContractAddress); err == nil {
-			tv.ContractAddress = norm
-		}
-		if len(v.Aliases) > 0 {
-			tv.Aliases = append([]string(nil), v.Aliases...)
-		}
-		cp.Tokens[k] = tv
+func buildSnapshot(chains []ChainMeta) *registrySnapshot {
+	snap := &registrySnapshot{
+		byID:  make(map[string]chainEntry, len(chains)),
+		order: make([]string, 0, len(chains)),
+		list:  make([]ChainMeta, 0, len(chains)),
 	}
-	return cp
-}
-
-// ResetDefaultRegistry restores the in-memory registry to the built-in defaults.
-func ResetDefaultRegistry() {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	activeRegistry = make(map[string]ChainMeta, len(defaultRegistry))
-	for k, v := range defaultRegistry {
-		activeRegistry[k] = cloneChainMeta(v)
-	}
-	activeOrder = append([]string(nil), defaultChainOrder...)
-}
-
-// DefaultChains returns the built-in default chains in display order (used for initial DB seeding).
-func DefaultChains() []ChainMeta {
-	out := make([]ChainMeta, 0, len(defaultChainOrder))
-	for _, id := range defaultChainOrder {
-		if cm, ok := defaultRegistry[id]; ok {
-			out = append(out, cloneChainMeta(cm))
-		}
-	}
-	return out
-}
-
-// ReplaceRegistry atomically updates the active runtime chain/token registry from database configs.
-func ReplaceRegistry(chains []ChainMeta) {
-	registryMu.Lock()
-	defer registryMu.Unlock()
-	next := make(map[string]ChainMeta, len(chains))
-	order := make([]string, 0, len(chains))
 	for _, cm := range chains {
 		id := strings.ToLower(strings.TrimSpace(cm.ID))
 		if id == "" {
 			continue
 		}
-		cp := cloneChainMeta(cm)
+		cp := cm
 		cp.ID = id
-		next[id] = cp
-		order = append(order, id)
+		cp.Tokens = make(map[string]TokenMeta, len(cm.Tokens))
+		aliasMap := make(map[string]string)
+
+		// Sort token symbols so alias resolution is 100% deterministic.
+		syms := make([]string, 0, len(cm.Tokens))
+		for k := range cm.Tokens {
+			syms = append(syms, k)
+		}
+		sort.Strings(syms)
+
+		for _, k := range syms {
+			tv := cm.Tokens[k]
+			sym := strings.ToUpper(strings.TrimSpace(tv.Symbol))
+			if sym == "" {
+				sym = strings.ToUpper(strings.TrimSpace(k))
+			}
+			tv.Symbol = sym
+			if norm, err := NormalizeAddressByFamily(cp.Family, tv.ContractAddress); err == nil {
+				tv.ContractAddress = norm
+			}
+			if len(tv.Aliases) > 0 {
+				tv.Aliases = append([]string(nil), tv.Aliases...)
+				for _, al := range tv.Aliases {
+					alNorm := strings.ToUpper(strings.TrimSpace(al))
+					if alNorm != "" {
+						if _, exists := aliasMap[alNorm]; !exists {
+							aliasMap[alNorm] = sym
+						}
+					}
+				}
+			}
+			cp.Tokens[sym] = tv
+		}
+		if _, hasUSDT := cp.Tokens["USDT"]; !hasUSDT {
+			if _, hasUSDT0 := cp.Tokens["USDT0"]; hasUSDT0 {
+				if _, exists := aliasMap["USDT"]; !exists {
+					aliasMap["USDT"] = "USDT0"
+				}
+			}
+		}
+
+		if _, dup := snap.byID[id]; !dup {
+			snap.order = append(snap.order, id)
+		}
+		snap.byID[id] = chainEntry{meta: cp, aliasToSym: aliasMap}
 	}
-	activeRegistry = next
-	activeOrder = order
+	for _, id := range snap.order {
+		snap.list = append(snap.list, snap.byID[id].meta)
+	}
+	return snap
 }
 
-// ListChains returns all registered chains in display order.
+// ResetDefaultRegistry restores the in-memory registry to the built-in defaults.
+func ResetDefaultRegistry() {
+	activeSnap.Store(buildSnapshot(defaultChains))
+}
+
+// DefaultChains returns the built-in default chains in display order (used for initial DB seeding).
+func DefaultChains() []ChainMeta {
+	snap := buildSnapshot(defaultChains)
+	out := make([]ChainMeta, len(snap.list))
+	copy(out, snap.list)
+	return out
+}
+
+// ReplaceRegistry atomically updates the active runtime chain/token registry from database configs.
+func ReplaceRegistry(chains []ChainMeta) {
+	activeSnap.Store(buildSnapshot(chains))
+}
+
+// ListChains returns all registered chains in display order (zero-lock, zero-hash read path).
 func ListChains() []ChainMeta {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	out := make([]ChainMeta, 0, len(activeRegistry))
-	seen := make(map[string]struct{}, len(activeRegistry))
-	for _, id := range activeOrder {
-		if cm, ok := activeRegistry[id]; ok {
-			out = append(out, cloneChainMeta(cm))
-			seen[id] = struct{}{}
-		}
-	}
-	var extra []string
-	for id := range activeRegistry {
-		if _, ok := seen[id]; !ok {
-			extra = append(extra, id)
-		}
-	}
-	sort.Strings(extra)
-	for _, id := range extra {
-		out = append(out, cloneChainMeta(activeRegistry[id]))
-	}
+	snap := activeSnap.Load()
+	out := make([]ChainMeta, len(snap.list))
+	copy(out, snap.list)
 	return out
 }
 
@@ -326,55 +220,43 @@ func (c ChainMeta) ExplorerTokenURL(contractAddr string) string {
 	return c.ExplorerTokenBaseURL + strings.TrimSpace(contractAddr)
 }
 
+// GetChain returns the immutable ChainMeta for chainID with zero locking and zero deep cloning.
 func GetChain(chainID string) (ChainMeta, bool) {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	meta, ok := activeRegistry[strings.ToLower(strings.TrimSpace(chainID))]
+	snap := activeSnap.Load()
+	entry, ok := snap.byID[strings.ToLower(strings.TrimSpace(chainID))]
 	if !ok {
 		return ChainMeta{}, false
 	}
-	return cloneChainMeta(meta), true
+	return entry.meta, true
 }
 
 func GetToken(chainID, asset string) (ChainMeta, TokenMeta, error) {
-	cm, ok := GetChain(chainID)
+	snap := activeSnap.Load()
+	entry, ok := snap.byID[strings.ToLower(strings.TrimSpace(chainID))]
 	if !ok {
 		return ChainMeta{}, TokenMeta{}, fmt.Errorf("unsupported chain: %s", chainID)
 	}
 	normAsset := strings.ToUpper(strings.TrimSpace(asset))
-	tm, ok := cm.Tokens[normAsset]
+	tm, ok := entry.meta.Tokens[normAsset]
 	if !ok {
-		for _, candidate := range cm.Tokens {
-			for _, alias := range candidate.Aliases {
-				if strings.EqualFold(strings.TrimSpace(alias), normAsset) {
-					tm = candidate
-					ok = true
-					break
-				}
-			}
-			if ok {
-				break
-			}
+		if targetSym, found := entry.aliasToSym[normAsset]; found {
+			tm, ok = entry.meta.Tokens[targetSym]
 		}
-	}
-	if !ok && normAsset == "USDT" {
-		// Fallback alias USDT -> USDT0 on chains where Tether migrated to USDT0 (e.g. Polygon, Arbitrum)
-		tm, ok = cm.Tokens["USDT0"]
 	}
 	if !ok {
 		return ChainMeta{}, TokenMeta{}, fmt.Errorf("unsupported asset %s on chain %s", asset, chainID)
 	}
-	return cm, tm, nil
+	return entry.meta, tm, nil
 }
 
-// NormalizeAddress standardizes and validates addresses using chain-specific libraries
-// (go-ethereum EIP-55 for EVM, btcd Base58Check for Tron, solana-go PublicKey for Solana).
+// NormalizeAddress standardizes and validates addresses using zero-bloat built-in primitives.
 func NormalizeAddress(chainID, addr string) (string, error) {
-	cm, ok := GetChain(chainID)
+	snap := activeSnap.Load()
+	entry, ok := snap.byID[strings.ToLower(strings.TrimSpace(chainID))]
 	if !ok {
 		return "", fmt.Errorf("unsupported chain: %s", chainID)
 	}
-	return NormalizeAddressByFamily(cm.Family, addr)
+	return NormalizeAddressByFamily(entry.meta.Family, addr)
 }
 
 // NormalizeAddressByFamily validates and returns the canonical address string for the given chain family.
@@ -382,22 +264,19 @@ func NormalizeAddressByFamily(family Family, addr string) (string, error) {
 	trimmed := strings.TrimSpace(addr)
 	switch family {
 	case FamilyEVM:
-		if !ethcommon.IsHexAddress(trimmed) {
-			return "", fmt.Errorf("invalid EVM address: %s", addr)
-		}
-		return ethcommon.HexToAddress(trimmed).Hex(), nil
+		return ChecksumEVMAddress(trimmed)
 	case FamilyTron:
-		payload, version, err := base58.CheckDecode(trimmed)
+		payload, version, err := Base58CheckDecode(trimmed)
 		if err != nil || version != 0x41 || len(payload) != 20 {
 			return "", fmt.Errorf("invalid Tron Base58Check address: %s", addr)
 		}
-		return base58.CheckEncode(payload, version), nil
+		return Base58CheckEncode(payload, version), nil
 	case FamilySolana:
-		pk, err := solanago.PublicKeyFromBase58(trimmed)
+		pk, err := ParseSolanaPubkey(trimmed)
 		if err != nil {
-			return "", fmt.Errorf("invalid Solana address: %s", addr)
+			return "", err
 		}
-		return pk.String(), nil
+		return FormatSolanaPubkey(pk), nil
 	default:
 		return "", fmt.Errorf("unsupported chain family: %s", family)
 	}

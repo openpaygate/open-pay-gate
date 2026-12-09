@@ -6,15 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openpaygate/openpaygate/internal/api/httputil"
 	"github.com/openpaygate/openpaygate/internal/chain"
 	"github.com/openpaygate/openpaygate/internal/domain"
 	"github.com/openpaygate/openpaygate/internal/scanner/evm"
@@ -23,17 +26,48 @@ import (
 	"github.com/openpaygate/openpaygate/internal/security"
 )
 
-var validChainIDRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
+var (
+	validChainIDRe     = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
+	safeProbeClient    = security.NewSafeWebhookClient(6 * time.Second)
+	privateProbeClient = &http.Client{Timeout: 6 * time.Second}
+)
 
-// SyncChainRegistry loads all chain_configs and token_configs from the database and
-// atomically replaces the active in-memory chain registry.
-func SyncChainRegistry(ctx context.Context, st domain.Store) error {
-	chains, err := st.ListChainConfigs(ctx)
+func rpcProbeHTTPClient() *http.Client {
+	if strings.EqualFold(os.Getenv("ALLOW_PRIVATE_RPC"), "true") {
+		return privateProbeClient
+	}
+	return safeProbeClient
+}
+
+func doProbePOST(ctx context.Context, endpoint string, headers map[string]string, payload any, out any) error {
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	if len(chains) == 0 {
-		return nil
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := rpcProbeHTTPClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+	}()
+	return json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(out)
+}
+
+// SyncChainRegistry loads all chain_configs and token_configs from DB and atomically replaces the active registry.
+func SyncChainRegistry(ctx context.Context, st domain.Store) error {
+	chains, err := st.ListChainConfigs(ctx)
+	if err != nil || len(chains) == 0 {
+		return err
 	}
 	tokens, err := st.ListTokenConfigs(ctx, "")
 	if err != nil {
@@ -41,20 +75,15 @@ func SyncChainRegistry(ctx context.Context, st domain.Store) error {
 	}
 	tokByChain := make(map[string]map[string]chain.TokenMeta, len(chains))
 	for _, t := range tokens {
-		m := tokByChain[t.ChainID]
-		if m == nil {
-			m = make(map[string]chain.TokenMeta)
-			tokByChain[t.ChainID] = m
+		if tokByChain[t.ChainID] == nil {
+			tokByChain[t.ChainID] = make(map[string]chain.TokenMeta)
 		}
-		m[strings.ToUpper(strings.TrimSpace(t.Symbol))] = chain.TokenMeta{
-			Symbol:          strings.ToUpper(strings.TrimSpace(t.Symbol)),
-			Aliases:         t.Aliases,
-			ContractAddress: t.ContractAddress,
-			Decimals:        t.Decimals,
-			IsEnabled:       t.IsEnabled,
+		sym := strings.ToUpper(strings.TrimSpace(t.Symbol))
+		tokByChain[t.ChainID][sym] = chain.TokenMeta{
+			Symbol: sym, Aliases: t.Aliases, ContractAddress: t.ContractAddress,
+			Decimals: t.Decimals, IsEnabled: t.IsEnabled,
 		}
 	}
-
 	metas := make([]chain.ChainMeta, 0, len(chains))
 	for _, c := range chains {
 		tmap := tokByChain[c.ChainID]
@@ -62,22 +91,35 @@ func SyncChainRegistry(ctx context.Context, st domain.Store) error {
 			tmap = make(map[string]chain.TokenMeta)
 		}
 		metas = append(metas, chain.ChainMeta{
-			ID:                    c.ChainID,
-			Name:                  c.Name,
-			Family:                chain.Family(c.Family),
-			TokenStandard:         c.TokenStandard,
-			EVMChainID:            c.EVMChainID,
-			ExplorerTxBaseURL:     c.ExplorerTxBaseURL,
-			ExplorerTokenBaseURL:  c.ExplorerTokenBaseURL,
-			RequiredConfirmations: c.RequiredConfirmations,
-			ReorgLookbackBlocks:   c.ReorgLookbackBlocks,
-			MaxScanBlockRange:     c.MaxScanBlockRange,
-			IsEnabled:             c.IsEnabled,
-			Tokens:                tmap,
+			ID: c.ChainID, Name: c.Name, Family: chain.Family(c.Family), TokenStandard: c.TokenStandard,
+			EVMChainID: c.EVMChainID, ExplorerTxBaseURL: c.ExplorerTxBaseURL, ExplorerTokenBaseURL: c.ExplorerTokenBaseURL,
+			RequiredConfirmations: c.RequiredConfirmations, ReorgLookbackBlocks: c.ReorgLookbackBlocks,
+			MaxScanBlockRange: c.MaxScanBlockRange, IsEnabled: c.IsEnabled, Tokens: tmap,
 		})
 	}
 	chain.ReplaceRegistry(metas)
 	return nil
+}
+
+func (h *Handler) syncAndReloadChain(w http.ResponseWriter, ctx context.Context, chainID string) bool {
+	if err := SyncChainRegistry(ctx, h.store); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
+		return false
+	}
+	if h.onChainReload != nil {
+		h.onChainReload(chainID)
+	}
+	return true
+}
+
+func cleanTokenAliases(raw []string, symbol string) []string {
+	out := make([]string, 0, len(raw))
+	for _, a := range raw {
+		if s := strings.ToUpper(strings.TrimSpace(a)); s != "" && s != symbol {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (h *Handler) listChainConfigs(w http.ResponseWriter, r *http.Request) {
@@ -128,62 +170,38 @@ func (h *Handler) listChainConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	toksByChain := make(map[string][]tokenItem, len(chains))
 	for _, t := range tokens {
-		contractAddr := t.ContractAddress
-		if norm, normErr := chain.NormalizeAddress(t.ChainID, contractAddr); normErr == nil {
-			contractAddr = norm
-		}
+		addr := t.ContractAddress
 		exp := ""
-		if base := chainBase[t.ChainID]; base != "" && contractAddr != "" {
-			exp = base + contractAddr
+		if base := chainBase[t.ChainID]; base != "" && addr != "" {
+			exp = base + addr
 		}
 		aliases := t.Aliases
 		if aliases == nil {
 			aliases = []string{}
 		}
 		toksByChain[t.ChainID] = append(toksByChain[t.ChainID], tokenItem{
-			ID:               t.ID,
-			ChainID:          t.ChainID,
-			Symbol:           t.Symbol,
-			Aliases:          aliases,
-			ContractAddress:  contractAddr,
-			Decimals:         t.Decimals,
-			IsEnabled:        t.IsEnabled,
-			SortOrder:        t.SortOrder,
-			ExplorerTokenURL: exp,
+			ID: t.ID, ChainID: t.ChainID, Symbol: t.Symbol, Aliases: aliases,
+			ContractAddress: addr, Decimals: t.Decimals, IsEnabled: t.IsEnabled,
+			SortOrder: t.SortOrder, ExplorerTokenURL: exp,
 		})
 	}
 
 	items := make([]chainItem, 0, len(chains))
 	for _, c := range chains {
-		active := false
-		if h.activeChainChecker != nil {
-			active = h.activeChainChecker(c.ChainID)
-		}
-		urls := c.RPCURLs
+		urls, toks := c.RPCURLs, toksByChain[c.ChainID]
 		if urls == nil {
 			urls = []string{}
 		}
-		toks := toksByChain[c.ChainID]
 		if toks == nil {
 			toks = []tokenItem{}
 		}
 		items = append(items, chainItem{
-			ChainID:               c.ChainID,
-			Name:                  c.Name,
-			Family:                c.Family,
-			TokenStandard:         c.TokenStandard,
-			EVMChainID:            c.EVMChainID,
-			ExplorerTxBaseURL:     c.ExplorerTxBaseURL,
-			ExplorerTokenBaseURL:  c.ExplorerTokenBaseURL,
-			RPCURLs:               urls,
-			HasAPIKey:             c.APIKeyEnc != "",
-			RequiredConfirmations: c.RequiredConfirmations,
-			ReorgLookbackBlocks:   c.ReorgLookbackBlocks,
-			MaxScanBlockRange:     c.MaxScanBlockRange,
-			IsEnabled:             c.IsEnabled,
-			ScannerActive:         active,
-			SortOrder:             c.SortOrder,
-			Tokens:                toks,
+			ChainID: c.ChainID, Name: c.Name, Family: c.Family, TokenStandard: c.TokenStandard,
+			EVMChainID: c.EVMChainID, ExplorerTxBaseURL: c.ExplorerTxBaseURL, ExplorerTokenBaseURL: c.ExplorerTokenBaseURL,
+			RPCURLs: urls, HasAPIKey: c.APIKeyEnc != "", RequiredConfirmations: c.RequiredConfirmations,
+			ReorgLookbackBlocks: c.ReorgLookbackBlocks, MaxScanBlockRange: c.MaxScanBlockRange,
+			IsEnabled: c.IsEnabled, ScannerActive: h.activeChainChecker != nil && h.activeChainChecker(c.ChainID),
+			SortOrder: c.SortOrder, Tokens: toks,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -203,7 +221,7 @@ func (h *Handler) createChainConfig(w http.ResponseWriter, r *http.Request) {
 		MaxScanBlockRange     uint64   `json:"max_scan_block_range"`
 		IsEnabled             bool     `json:"is_enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httputil.DecodeJSON(w, r, &req, 64<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -217,12 +235,8 @@ func (h *Handler) createChainConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeErr(w, http.StatusBadRequest, "name is required")
-		return
-	}
-	if req.EVMChainID == 0 {
-		writeErr(w, http.StatusBadRequest, "evm_chain_id must be a positive integer")
+	if name == "" || req.EVMChainID == 0 {
+		writeErr(w, http.StatusBadRequest, "name and positive evm_chain_id are required")
 		return
 	}
 	cleanURLs, err := sanitizeRPCURLs(req.RPCURLs)
@@ -234,55 +248,44 @@ func (h *Handler) createChainConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "at least one RPC URL is required to enable the chain")
 		return
 	}
+	if err := security.ValidateHTTPURL(req.ExplorerTxBaseURL); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid explorer_tx_base_url")
+		return
+	}
+	if err := security.ValidateHTTPURL(req.ExplorerTokenBaseURL); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid explorer_token_base_url")
+		return
+	}
 	std := strings.TrimSpace(req.TokenStandard)
 	if std == "" {
 		std = "ERC-20"
 	}
-	confs := req.RequiredConfirmations
+	confs, lookback, maxRange := req.RequiredConfirmations, req.ReorgLookbackBlocks, req.MaxScanBlockRange
 	if confs <= 0 {
 		confs = 20
 	}
-	lookback := req.ReorgLookbackBlocks
 	if lookback == 0 {
 		lookback = 25
 	}
-	maxRange := req.MaxScanBlockRange
 	if maxRange == 0 {
 		maxRange = 200
 	}
 
 	cfg := &domain.ChainConfig{
-		ChainID:               cid,
-		Name:                  name,
-		Family:                string(chain.FamilyEVM),
-		TokenStandard:         std,
-		EVMChainID:            req.EVMChainID,
-		ExplorerTxBaseURL:     strings.TrimSpace(req.ExplorerTxBaseURL),
-		ExplorerTokenBaseURL:  strings.TrimSpace(req.ExplorerTokenBaseURL),
-		RPCURLs:               cleanURLs,
-		RequiredConfirmations: confs,
-		ReorgLookbackBlocks:   lookback,
-		MaxScanBlockRange:     maxRange,
-		IsEnabled:             req.IsEnabled,
-		SortOrder:             100,
-		UpdatedAt:             time.Now().UTC(),
+		ChainID: cid, Name: name, Family: string(chain.FamilyEVM), TokenStandard: std,
+		EVMChainID: req.EVMChainID, ExplorerTxBaseURL: strings.TrimSpace(req.ExplorerTxBaseURL),
+		ExplorerTokenBaseURL: strings.TrimSpace(req.ExplorerTokenBaseURL), RPCURLs: cleanURLs,
+		RequiredConfirmations: confs, ReorgLookbackBlocks: lookback, MaxScanBlockRange: maxRange,
+		IsEnabled: req.IsEnabled, SortOrder: 100, UpdatedAt: time.Now().UTC(),
 	}
 	if err := h.store.UpsertChainConfig(r.Context(), cfg); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := SyncChainRegistry(r.Context(), h.store); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
+	if !h.syncAndReloadChain(w, r.Context(), cfg.ChainID) {
 		return
 	}
-	if h.onChainReload != nil {
-		h.onChainReload(cfg.ChainID)
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"chain_id":   cfg.ChainID,
-		"name":       cfg.Name,
-		"is_enabled": cfg.IsEnabled,
-	})
+	writeJSON(w, http.StatusCreated, map[string]any{"chain_id": cfg.ChainID, "name": cfg.Name, "is_enabled": cfg.IsEnabled})
 }
 
 func (h *Handler) probeTokenContract(w http.ResponseWriter, r *http.Request) {
@@ -292,32 +295,36 @@ func (h *Handler) probeTokenContract(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "chain config not found")
 		return
 	}
-	if len(cfg.RPCURLs) == 0 {
-		writeErr(w, http.StatusBadRequest, "configure at least one RPC URL for this chain before probing contracts")
-		return
-	}
-
 	var req struct {
 		ContractAddress string `json:"contract_address"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid json")
+	if err := httputil.DecodeJSON(w, r, &req, 16<<10); err != nil || strings.TrimSpace(req.ContractAddress) == "" {
+		writeErr(w, http.StatusBadRequest, "contract_address is required")
 		return
 	}
-	normAddr, err := chain.NormalizeAddress(chainID, req.ContractAddress)
+	normAddr, err := chain.NormalizeAddressByFamily(chain.Family(cfg.Family), req.ContractAddress)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid address for %s: %v", cfg.Name, err))
+		return
+	}
+	if len(cfg.RPCURLs) == 0 {
+		writeErr(w, http.StatusBadRequest, "please configure at least one RPC URL for this chain first")
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-
 	var (
 		sym      string
 		decimals uint8
+		probeErr error
 	)
 	switch cfg.Family {
+	case string(chain.FamilyEVM):
+		sym, decimals, probeErr = probeABIToken(
+			func() (string, error) { return evmEthCall(ctx, cfg.RPCURLs[0], normAddr, "0x313ce567") },
+			func() (string, error) { return evmEthCall(ctx, cfg.RPCURLs[0], normAddr, "0x95d89b41") },
+		)
 	case string(chain.FamilyTron):
 		apiKey := ""
 		if cfg.APIKeyEnc != "" {
@@ -325,36 +332,33 @@ func (h *Handler) probeTokenContract(w http.ResponseWriter, r *http.Request) {
 				apiKey = string(plain)
 			}
 		}
-		sym, decimals, err = probeTronToken(ctx, cfg.RPCURLs[0], apiKey, normAddr)
+		sym, decimals, probeErr = probeABIToken(
+			func() (string, error) { return tronConstantCall(ctx, cfg.RPCURLs[0], apiKey, normAddr, "decimals()") },
+			func() (string, error) { return tronConstantCall(ctx, cfg.RPCURLs[0], apiKey, normAddr, "symbol()") },
+		)
 	case string(chain.FamilySolana):
-		sym, decimals, err = probeSolanaToken(ctx, cfg.RPCURLs[0], normAddr)
+		sym, decimals, probeErr = probeSolanaToken(ctx, cfg.RPCURLs[0], normAddr)
 	default:
-		sym, decimals, err = probeEVMToken(ctx, cfg.RPCURLs[0], normAddr)
-	}
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("probe failed: %v", err))
+		writeErr(w, http.StatusBadRequest, "unsupported chain family")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"contract_address": normAddr,
-		"symbol":           sym,
-		"decimals":         decimals,
-	})
+	if probeErr != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("failed to read contract metadata via RPC: %v", probeErr))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"contract_address": normAddr, "symbol": sym, "decimals": decimals})
 }
 
-func probeEVMToken(ctx context.Context, rpcURL, contractAddr string) (string, uint8, error) {
-	// decimals() = 0x313ce567, symbol() = 0x95d89b41
-	decHex, err := evmEthCall(ctx, rpcURL, contractAddr, "0x313ce567")
+func probeABIToken(getDecimals, getSymbol func() (string, error)) (string, uint8, error) {
+	decHex, err := getDecimals()
 	if err != nil {
 		return "", 0, fmt.Errorf("decimals(): %w", err)
 	}
-	decVal := new(big.Int)
-	decVal.SetString(strings.TrimPrefix(decHex, "0x"), 16)
-	if decVal.Sign() <= 0 || decVal.Uint64() > 18 {
-		return "", 0, fmt.Errorf("unexpected decimals value: %s", decVal.String())
+	decVal, ok := new(big.Int).SetString(strings.TrimPrefix(strings.TrimSpace(decHex), "0x"), 16)
+	if !ok || decVal.Sign() <= 0 || !decVal.IsUint64() || decVal.Uint64() > 18 {
+		return "", 0, fmt.Errorf("unexpected decimals value: %q", decHex)
 	}
-
-	symHex, err := evmEthCall(ctx, rpcURL, contractAddr, "0x95d89b41")
+	symHex, err := getSymbol()
 	if err != nil {
 		return "", 0, fmt.Errorf("symbol(): %w", err)
 	}
@@ -366,29 +370,15 @@ func probeEVMToken(ctx context.Context, rpcURL, contractAddr string) (string, ui
 }
 
 func evmEthCall(ctx context.Context, rpcURL, to, data string) (string, error) {
-	body, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "eth_call",
-		"params":  []any{map[string]string{"to": to, "data": data}, "latest"},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
 	var rpcResp struct {
 		Result string `json:"result"`
-		Error  *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+		Error  *struct{ Message string `json:"message"` } `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
+	err := doProbePOST(ctx, rpcURL, nil, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+		"params": []any{map[string]string{"to": to, "data": data}, "latest"},
+	}, &rpcResp)
+	if err != nil {
 		return "", err
 	}
 	if rpcResp.Error != nil {
@@ -400,53 +390,18 @@ func evmEthCall(ctx context.Context, rpcURL, to, data string) (string, error) {
 	return rpcResp.Result, nil
 }
 
-func probeTronToken(ctx context.Context, rpcURL, apiKey, contractAddr string) (string, uint8, error) {
-	decHex, err := tronConstantCall(ctx, rpcURL, apiKey, contractAddr, "decimals()")
-	if err != nil {
-		return "", 0, fmt.Errorf("decimals(): %w", err)
-	}
-	decVal := new(big.Int)
-	decVal.SetString(strings.TrimPrefix(decHex, "0x"), 16)
-	if decVal.Sign() <= 0 || decVal.Uint64() > 18 {
-		return "", 0, fmt.Errorf("unexpected decimals value: %s", decVal.String())
-	}
-
-	symHex, err := tronConstantCall(ctx, rpcURL, apiKey, contractAddr, "symbol()")
-	if err != nil {
-		return "", 0, fmt.Errorf("symbol(): %w", err)
-	}
-	sym := decodeABIString(symHex)
-	if sym == "" {
-		return "", 0, fmt.Errorf("could not decode symbol() response")
-	}
-	return strings.ToUpper(sym), uint8(decVal.Uint64()), nil
-}
-
 func tronConstantCall(ctx context.Context, rpcURL, apiKey, contractAddr, fnSig string) (string, error) {
-	endpoint := strings.TrimRight(rpcURL, "/") + "/wallet/triggerconstantcontract"
-	body, _ := json.Marshal(map[string]any{
-		"owner_address":     contractAddr,
-		"contract_address":  contractAddr,
-		"function_selector": fnSig,
-		"visible":           true,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	var headers map[string]string
 	if apiKey != "" {
-		req.Header.Set("TRON-PRO-API-KEY", apiKey)
+		headers = map[string]string{"TRON-PRO-API-KEY": apiKey}
 	}
-	resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
 	var trResp struct {
 		ConstantResult []string `json:"constant_result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&trResp); err != nil {
+	err := doProbePOST(ctx, strings.TrimRight(rpcURL, "/")+"/wallet/triggerconstantcontract", headers, map[string]any{
+		"owner_address": contractAddr, "contract_address": contractAddr, "function_selector": fnSig, "visible": true,
+	}, &trResp)
+	if err != nil {
 		return "", err
 	}
 	if len(trResp.ConstantResult) == 0 || trResp.ConstantResult[0] == "" {
@@ -456,26 +411,6 @@ func tronConstantCall(ctx context.Context, rpcURL, apiKey, contractAddr, fnSig s
 }
 
 func probeSolanaToken(ctx context.Context, rpcURL, mintAddr string) (string, uint8, error) {
-	body, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "getAccountInfo",
-		"params": []any{
-			mintAddr,
-			map[string]any{"encoding": "jsonParsed", "commitment": "confirmed"},
-		},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, bytes.NewReader(body))
-	if err != nil {
-		return "", 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
-	if err != nil {
-		return "", 0, err
-	}
-	defer resp.Body.Close()
-
 	var rpcResp struct {
 		Result *struct {
 			Value *struct {
@@ -486,20 +421,20 @@ func probeSolanaToken(ctx context.Context, rpcURL, mintAddr string) (string, uin
 							Decimals   uint8 `json:"decimals"`
 							Extensions []struct {
 								Extension string `json:"extension"`
-								State     struct {
-									Symbol string `json:"symbol"`
-								} `json:"state"`
+								State     struct{ Symbol string `json:"symbol"` } `json:"state"`
 							} `json:"extensions"`
 						} `json:"info"`
 					} `json:"parsed"`
 				} `json:"data"`
 			} `json:"value"`
 		} `json:"result"`
-		Error *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+		Error *struct{ Message string `json:"message"` } `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
+	err := doProbePOST(ctx, rpcURL, nil, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
+		"params": []any{mintAddr, map[string]any{"encoding": "jsonParsed", "commitment": "confirmed"}},
+	}, &rpcResp)
+	if err != nil {
 		return "", 0, err
 	}
 	if rpcResp.Error != nil {
@@ -520,38 +455,32 @@ func probeSolanaToken(ctx context.Context, rpcURL, mintAddr string) (string, uin
 		}
 	}
 	if sym == "" {
-		wellKnown := map[string]string{
+		sym = map[string]string{
 			"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
 			"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
 			"2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "PYUSD",
 			"USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA":  "USDS",
 			"9zNQRsGLjNKwCUU5Gq5LR8beUCPzQMVMqKAi3SSZh54u": "FDUSD",
 			"HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr": "EURC",
-		}
-		sym = wellKnown[mintAddr]
+		}[mintAddr]
 	}
 	return sym, info.Decimals, nil
 }
 
-// decodeABIString decodes either dynamic ABI string or fixed bytes32 symbol() output.
 func decodeABIString(hexStr string) string {
 	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(hexStr), "0x"))
 	if err != nil || len(raw) == 0 {
 		return ""
 	}
-	// Standard dynamic ABI string: [32-byte offset][32-byte length][data...]
 	if len(raw) >= 64 {
-		offset := new(big.Int).SetBytes(raw[:32]).Uint64()
-		if offset == 32 && uint64(len(raw)) >= 64 {
-			strLen := new(big.Int).SetBytes(raw[32:64]).Uint64()
-			if strLen > 0 && strLen <= 64 && uint64(len(raw)) >= 64+strLen {
+		offBig, lenBig := new(big.Int).SetBytes(raw[:32]), new(big.Int).SetBytes(raw[32:64])
+		if offBig.IsUint64() && offBig.Uint64() == 32 && lenBig.IsUint64() {
+			if strLen := lenBig.Uint64(); strLen > 0 && strLen <= 64 && uint64(len(raw)) >= 64+strLen {
 				return strings.TrimSpace(string(raw[64 : 64+strLen]))
 			}
 		}
 	}
-	// Fallback bytes32 (e.g. MKR / older tokens): strip trailing null bytes
-	trimmed := bytes.TrimRight(raw, "\x00")
-	return strings.TrimSpace(string(trimmed))
+	return strings.TrimSpace(string(bytes.TrimRight(raw, "\x00")))
 }
 
 func (h *Handler) updateChainConfig(w http.ResponseWriter, r *http.Request) {
@@ -561,22 +490,20 @@ func (h *Handler) updateChainConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "chain config not found")
 		return
 	}
-
 	var req struct {
 		IsEnabled             *bool    `json:"is_enabled"`
 		RPCURLs               []string `json:"rpc_urls"`
 		RPCURLsSet            bool     `json:"rpc_urls_set"`
-		APIKey                *string  `json:"api_key"` // nil = keep, "" = clear, non-empty = update
+		APIKey                *string  `json:"api_key"`
 		RequiredConfirmations *int     `json:"required_confirmations"`
 		ReorgLookbackBlocks   *uint64  `json:"reorg_lookback_blocks"`
 		MaxScanBlockRange     *uint64  `json:"max_scan_block_range"`
 		SortOrder             *int     `json:"sort_order"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httputil.DecodeJSON(w, r, &req, 64<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-
 	if req.RPCURLs != nil || req.RPCURLsSet {
 		cleanURLs, err := sanitizeRPCURLs(req.RPCURLs)
 		if err != nil {
@@ -586,15 +513,12 @@ func (h *Handler) updateChainConfig(w http.ResponseWriter, r *http.Request) {
 		cfg.RPCURLs = cleanURLs
 	}
 	if req.APIKey != nil {
-		trimmed := strings.TrimSpace(*req.APIKey)
-		if trimmed == "" {
+		if trimmed := strings.TrimSpace(*req.APIKey); trimmed == "" {
 			cfg.APIKeyEnc = ""
+		} else if enc, err := security.EncryptAESGCM(h.masterKey, []byte(trimmed)); err != nil {
+			writeErr(w, http.StatusInternalServerError, "encrypt error")
+			return
 		} else {
-			enc, err := security.EncryptAESGCM(h.masterKey, []byte(trimmed))
-			if err != nil {
-				writeErr(w, http.StatusInternalServerError, "encrypt error")
-				return
-			}
 			cfg.APIKeyEnc = enc
 		}
 	}
@@ -630,26 +554,16 @@ func (h *Handler) updateChainConfig(w http.ResponseWriter, r *http.Request) {
 		cfg.IsEnabled = *req.IsEnabled
 	}
 	cfg.UpdatedAt = time.Now().UTC()
-
 	if err := h.store.UpsertChainConfig(r.Context(), cfg); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := SyncChainRegistry(r.Context(), h.store); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
+	if !h.syncAndReloadChain(w, r.Context(), cfg.ChainID) {
 		return
 	}
-	if h.onChainReload != nil {
-		h.onChainReload(cfg.ChainID)
-	}
-	active := false
-	if h.activeChainChecker != nil {
-		active = h.activeChainChecker(cfg.ChainID)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"chain_id":       cfg.ChainID,
-		"is_enabled":     cfg.IsEnabled,
-		"scanner_active": active,
+		"chain_id": cfg.ChainID, "is_enabled": cfg.IsEnabled,
+		"scanner_active": h.activeChainChecker != nil && h.activeChainChecker(cfg.ChainID),
 		"rpc_urls":       cfg.RPCURLs,
 	})
 }
@@ -665,7 +579,7 @@ func (h *Handler) testChainRPC(w http.ResponseWriter, r *http.Request) {
 		RPCURLs []string `json:"rpc_urls"`
 		APIKey  *string  `json:"api_key"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	_ = httputil.DecodeJSON(w, r, &req, 32<<10)
 
 	urls := cfg.RPCURLs
 	if len(req.RPCURLs) > 0 {
@@ -694,48 +608,26 @@ func (h *Handler) testChainRPC(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	start := time.Now()
 
-	var (
-		latest uint64
-		rpcErr error
-	)
+	var sc domain.ChainScanner
+	var rpcErr error
 	switch cfg.Family {
 	case string(chain.FamilyTron):
-		sc, err := tron.NewScanner(urls, apiKey)
-		if err != nil {
-			rpcErr = err
-		} else {
-			latest, rpcErr = sc.GetLatestBlock(ctx)
-		}
+		sc, rpcErr = tron.NewScanner(urls, apiKey)
 	case string(chain.FamilySolana):
-		sc, err := solana.NewScanner(urls)
-		if err != nil {
-			rpcErr = err
-		} else {
-			latest, rpcErr = sc.GetLatestBlock(ctx)
-		}
+		sc, rpcErr = solana.NewScanner(urls)
 	default:
-		sc, err := evm.NewScanner(cfg.ChainID, urls)
-		if err != nil {
-			rpcErr = err
-		} else {
-			latest, rpcErr = sc.GetLatestBlock(ctx)
-		}
+		sc, rpcErr = evm.NewScanner(cfg.ChainID, urls)
 	}
-
+	var latest uint64
+	if rpcErr == nil {
+		latest, rpcErr = sc.GetLatestBlock(ctx)
+	}
 	latencyMs := time.Since(start).Milliseconds()
 	if rpcErr != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         false,
-			"latency_ms": latencyMs,
-			"error":      rpcErr.Error(),
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "latency_ms": latencyMs, "error": rpcErr.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"latest_block": latest,
-		"latency_ms":   latencyMs,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "latest_block": latest, "latency_ms": latencyMs})
 }
 
 func (h *Handler) createTokenConfig(w http.ResponseWriter, r *http.Request) {
@@ -744,7 +636,6 @@ func (h *Handler) createTokenConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "chain config not found")
 		return
 	}
-
 	var req struct {
 		Symbol          string   `json:"symbol"`
 		Aliases         []string `json:"aliases"`
@@ -752,17 +643,13 @@ func (h *Handler) createTokenConfig(w http.ResponseWriter, r *http.Request) {
 		Decimals        uint8    `json:"decimals"`
 		IsEnabled       *bool    `json:"is_enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httputil.DecodeJSON(w, r, &req, 32<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
 	sym := strings.ToUpper(strings.TrimSpace(req.Symbol))
-	if sym == "" || len(sym) > 16 {
-		writeErr(w, http.StatusBadRequest, "valid token symbol is required (1-16 chars)")
-		return
-	}
-	if req.Decimals == 0 || req.Decimals > 18 {
-		writeErr(w, http.StatusBadRequest, "decimals must be between 1 and 18")
+	if sym == "" || len(sym) > 16 || req.Decimals == 0 || req.Decimals > 18 {
+		writeErr(w, http.StatusBadRequest, "valid token symbol (1-16 chars) and decimals (1-18) are required")
 		return
 	}
 	normAddr, err := chain.NormalizeAddress(chainID, req.ContractAddress)
@@ -770,61 +657,40 @@ func (h *Handler) createTokenConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid contract address for %s: %v", chainID, err))
 		return
 	}
-
-	enabled := true
-	if req.IsEnabled != nil {
-		enabled = *req.IsEnabled
+	tid, err := security.RandomHex(8)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "entropy error")
+		return
 	}
-	cleanAliases := make([]string, 0, len(req.Aliases))
-	for _, a := range req.Aliases {
-		if s := strings.ToUpper(strings.TrimSpace(a)); s != "" && s != sym {
-			cleanAliases = append(cleanAliases, s)
-		}
-	}
-
-	tid, _ := security.RandomHex(8)
 	now := time.Now().UTC()
 	tok := &domain.TokenConfig{
-		ID:              "tok_" + tid,
-		ChainID:         chainID,
-		Symbol:          sym,
-		Aliases:         cleanAliases,
-		ContractAddress: normAddr,
-		Decimals:        req.Decimals,
-		IsEnabled:       enabled,
-		SortOrder:       50,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID: "tok_" + tid, ChainID: chainID, Symbol: sym, Aliases: cleanTokenAliases(req.Aliases, sym),
+		ContractAddress: normAddr, Decimals: req.Decimals, IsEnabled: req.IsEnabled == nil || *req.IsEnabled,
+		SortOrder: 50, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := h.store.CreateTokenConfig(r.Context(), tok); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if err := SyncChainRegistry(r.Context(), h.store); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
+	if !h.syncAndReloadChain(w, r.Context(), chainID) {
 		return
-	}
-	if h.onChainReload != nil {
-		h.onChainReload(chainID)
 	}
 	writeJSON(w, http.StatusCreated, tok)
 }
 
 func (h *Handler) updateTokenConfig(w http.ResponseWriter, r *http.Request) {
-	tokenID := chi.URLParam(r, "token_id")
-	tok, err := h.store.GetTokenConfigByID(r.Context(), tokenID)
+	tok, err := h.store.GetTokenConfigByID(r.Context(), chi.URLParam(r, "token_id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "token config not found")
 		return
 	}
-
 	var req struct {
 		IsEnabled *bool    `json:"is_enabled"`
 		Decimals  *uint8   `json:"decimals"`
 		Aliases   []string `json:"aliases"`
 		SortOrder *int     `json:"sort_order"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httputil.DecodeJSON(w, r, &req, 32<<10); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
@@ -839,55 +705,40 @@ func (h *Handler) updateTokenConfig(w http.ResponseWriter, r *http.Request) {
 		tok.Decimals = *req.Decimals
 	}
 	if req.Aliases != nil {
-		cleanAliases := make([]string, 0, len(req.Aliases))
-		for _, a := range req.Aliases {
-			if s := strings.ToUpper(strings.TrimSpace(a)); s != "" && s != tok.Symbol {
-				cleanAliases = append(cleanAliases, s)
-			}
-		}
-		tok.Aliases = cleanAliases
+		tok.Aliases = cleanTokenAliases(req.Aliases, tok.Symbol)
 	}
 	if req.SortOrder != nil {
 		tok.SortOrder = *req.SortOrder
 	}
 	tok.UpdatedAt = time.Now().UTC()
-
 	if err := h.store.UpdateTokenConfig(r.Context(), tok); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if err := SyncChainRegistry(r.Context(), h.store); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
+	if !h.syncAndReloadChain(w, r.Context(), tok.ChainID) {
 		return
-	}
-	if h.onChainReload != nil {
-		h.onChainReload(tok.ChainID)
 	}
 	writeJSON(w, http.StatusOK, tok)
 }
 
 func (h *Handler) deleteTokenConfig(w http.ResponseWriter, r *http.Request) {
-	tokenID := chi.URLParam(r, "token_id")
-	tok, err := h.store.GetTokenConfigByID(r.Context(), tokenID)
+	tok, err := h.store.GetTokenConfigByID(r.Context(), chi.URLParam(r, "token_id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "token config not found")
 		return
 	}
-	if err := h.store.DeleteTokenConfig(r.Context(), tokenID); err != nil {
-		writeErr(w, http.StatusNotFound, "token config not found")
+	if err := h.store.DeleteTokenConfig(r.Context(), tok.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := SyncChainRegistry(r.Context(), h.store); err != nil {
-		writeErr(w, http.StatusInternalServerError, "failed to sync chain registry")
+	if !h.syncAndReloadChain(w, r.Context(), tok.ChainID) {
 		return
-	}
-	if h.onChainReload != nil {
-		h.onChainReload(tok.ChainID)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
 func sanitizeRPCURLs(raw []string) ([]string, error) {
+	allowPrivate := strings.EqualFold(os.Getenv("ALLOW_PRIVATE_RPC"), "true")
 	out := make([]string, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
 	for _, item := range raw {
@@ -895,15 +746,18 @@ func sanitizeRPCURLs(raw []string) ([]string, error) {
 		if s == "" {
 			continue
 		}
-		u, err := url.Parse(s)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return nil, fmt.Errorf("invalid RPC URL: %s", s)
+		if allowPrivate {
+			u, err := url.Parse(s)
+			if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+				return nil, fmt.Errorf("invalid RPC URL: %s", s)
+			}
+		} else if err := security.ValidateWebhookURL(s, true); err != nil {
+			return nil, fmt.Errorf("invalid or restricted RPC URL %s: %w", s, err)
 		}
-		if _, dup := seen[s]; dup {
-			continue
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
+			out = append(out, s)
 		}
-		seen[s] = struct{}{}
-		out = append(out, s)
 	}
 	return out, nil
 }

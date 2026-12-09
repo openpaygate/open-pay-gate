@@ -51,3 +51,18 @@ func TestValidateWebhookURL(t *testing.T) {
 		t.Fatalf("expected loopback IP to be blocked, got %v", err)
 	}
 }
+
+func TestExtendedSSRFCIDRsAndHTTPURL(t *testing.T) {
+	extraBlocked := []string{"0.1.2.3", "240.0.0.1", "255.255.255.255", "192.0.2.1", "64:ff9b::1.2.3.4", "2002::1", "2001::1"}
+	for _, s := range extraBlocked {
+		if !IsBlockedIP(netip.MustParseAddr(s)) {
+			t.Errorf("expected %s to be blocked by extended SSRF policy", s)
+		}
+	}
+	if err := ValidateHTTPURL("javascript:alert(1)"); err == nil {
+		t.Errorf("expected javascript: URI to be rejected")
+	}
+	if err := ValidateHTTPURL("https://example.com/return"); err != nil {
+		t.Errorf("expected https URL to pass, got %v", err)
+	}
+}

@@ -40,30 +40,43 @@ func (r *Registry) SetGauge(name string, labels map[string]string, val float64) 
 
 func (r *Registry) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
+		// Snapshot under RLock, then format/write to socket without holding any lock.
 		r.mu.RLock()
-		defer r.mu.RUnlock()
+		cSnap := make(map[string]uint64, len(r.counters))
+		for k, v := range r.counters {
+			cSnap[k] = v
+		}
+		gSnap := make(map[string]float64, len(r.gauges))
+		for k, v := range r.gauges {
+			gSnap[k] = v
+		}
+		r.mu.RUnlock()
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 
-		cKeys := make([]string, 0, len(r.counters))
-		for k := range r.counters {
+		var sb strings.Builder
+		cKeys := make([]string, 0, len(cSnap))
+		for k := range cSnap {
 			cKeys = append(cKeys, k)
 		}
 		sort.Strings(cKeys)
 		for _, k := range cKeys {
-			_, _ = fmt.Fprintf(w, "%s %d\n", k, r.counters[k])
+			fmt.Fprintf(&sb, "%s %d\n", k, cSnap[k])
 		}
 
-		gKeys := make([]string, 0, len(r.gauges))
-		for k := range r.gauges {
+		gKeys := make([]string, 0, len(gSnap))
+		for k := range gSnap {
 			gKeys = append(gKeys, k)
 		}
 		sort.Strings(gKeys)
 		for _, k := range gKeys {
-			_, _ = fmt.Fprintf(w, "%s %g\n", k, r.gauges[k])
+			fmt.Fprintf(&sb, "%s %g\n", k, gSnap[k])
 		}
+		_, _ = w.Write([]byte(sb.String()))
 	}
 }
+
+var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
 func formatKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
@@ -76,7 +89,7 @@ func formatKey(name string, labels map[string]string) string {
 	sort.Strings(keys)
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		parts = append(parts, fmt.Sprintf(`%s="%s"`, k, strings.ReplaceAll(labels[k], `"`, `\"`)))
+		parts = append(parts, fmt.Sprintf(`%s="%s"`, k, labelEscaper.Replace(labels[k])))
 	}
 	return fmt.Sprintf("%s{%s}", name, strings.Join(parts, ","))
 }

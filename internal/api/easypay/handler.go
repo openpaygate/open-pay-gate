@@ -3,6 +3,7 @@ package easypay
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -62,10 +63,15 @@ func (h *Handler) handleMAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createFromEasyPay(r *http.Request) (*domain.Order, string, int) {
+	r.Body = http.MaxBytesReader(nil, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
 		return nil, "invalid form parameters", http.StatusBadRequest
 	}
 	params := r.Form
+
+	if st := strings.ToUpper(strings.TrimSpace(params.Get("sign_type"))); st != "" && st != "MD5" {
+		return nil, "unsupported sign_type", http.StatusBadRequest
+	}
 
 	pid := params.Get("pid")
 	sign := strings.ToLower(params.Get("sign"))
@@ -123,9 +129,8 @@ func (h *Handler) createFromEasyPay(r *http.Request) (*domain.Order, string, int
 		NotifyURL:       params.Get("notify_url"), // validated against SSRF inside order.Service
 		MetadataJSON:    string(metaBytes),
 	})
-	if err != nil && chainID != "" {
-		// If the mapped default chain/asset (e.g. type=usdt -> tron/USDT) is disabled or has no wallet,
-		// gracefully fall back to delayed network selection on the hosted checkout page.
+	if err != nil && chainID != "" && (errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrFingerprintExhausted)) {
+		// Only fall back to delayed network selection when the mapped channel has no wallet or pool is exhausted.
 		o, err = h.orders.CreateOrder(r.Context(), order.CreateOrderInput{
 			Project:         proj,
 			MerchantOrderID: outTradeNo,

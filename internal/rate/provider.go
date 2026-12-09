@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
+	"golang.org/x/sync/singleflight"
 )
 
 type cachedRate struct {
@@ -17,10 +20,11 @@ type cachedRate struct {
 	fetchedAt  time.Time
 }
 
-// Provider fetches fiat -> USD exchange rates with multi-source fallback,
+// Provider fetches fiat -> USD exchange rates with multi-source fallback, singleflight deduplication,
 // optional fixed fiat-per-USD overrides, optional markup (bps), and 30m stale cache.
 type Provider struct {
 	client          *http.Client
+	sf              singleflight.Group
 	mu              sync.RWMutex
 	cache           map[string]cachedRate
 	freshTTL        time.Duration
@@ -29,28 +33,19 @@ type Provider struct {
 	fixedFiatPerUSD map[string]decimal.Decimal
 }
 
-func NewProvider() *Provider {
-	return NewProviderWithOptions(0, nil)
-}
+func NewProvider() *Provider { return NewProviderWithOptions(0, nil) }
 
 func NewProviderWithOptions(markupBps int, fixedFiatPerUSD map[string]decimal.Decimal) *Provider {
-	overrides := make(map[string]decimal.Decimal, len(fixedFiatPerUSD))
-	for k, v := range fixedFiatPerUSD {
-		if v.GreaterThan(decimal.Zero) {
-			overrides[strings.ToUpper(strings.TrimSpace(k))] = v
-		}
+	p := &Provider{
+		client:   &http.Client{Timeout: 5 * time.Second},
+		cache:    make(map[string]cachedRate),
+		freshTTL: 60 * time.Second,
+		maxStale: 30 * time.Minute,
 	}
-	return &Provider{
-		client:          &http.Client{Timeout: 5 * time.Second},
-		cache:           make(map[string]cachedRate),
-		freshTTL:        60 * time.Second,
-		maxStale:        30 * time.Minute,
-		markupBps:       markupBps,
-		fixedFiatPerUSD: overrides,
-	}
+	p.UpdateOptions(markupBps, fixedFiatPerUSD)
+	return p
 }
 
-// UpdateOptions atomically updates markup bps and fixed fiat-per-USD overrides at runtime.
 func (p *Provider) UpdateOptions(markupBps int, fixedFiatPerUSD map[string]decimal.Decimal) {
 	overrides := make(map[string]decimal.Decimal, len(fixedFiatPerUSD))
 	for k, v := range fixedFiatPerUSD {
@@ -64,11 +59,25 @@ func (p *Provider) UpdateOptions(markupBps int, fixedFiatPerUSD map[string]decim
 	p.mu.Unlock()
 }
 
-// GetUSDPerFiat returns how many USD equal 1 unit of fiatCurrency (e.g. USD=1.0, CNY≈0.138).
+func isValidCurrencyCode(code string) bool {
+	if len(code) != 3 {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		if code[i] < 'A' || code[i] > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Provider) GetUSDPerFiat(ctx context.Context, fiatCurrency string) (decimal.Decimal, error) {
 	code := strings.ToUpper(strings.TrimSpace(fiatCurrency))
 	if code == "" || code == "USD" || code == "USDT" || code == "USDC" {
 		return decimal.NewFromInt(1), nil
+	}
+	if !isValidCurrencyCode(code) {
+		return decimal.Zero, fmt.Errorf("invalid currency code: %q", fiatCurrency)
 	}
 
 	p.mu.RLock()
@@ -77,7 +86,6 @@ func (p *Provider) GetUSDPerFiat(ctx context.Context, fiatCurrency string) (deci
 	markupBps := p.markupBps
 	p.mu.RUnlock()
 
-	// Fixed override takes precedence (e.g. CNY=7.30 means 1 USD = 7.30 CNY => 1 CNY = 1/7.30 USD)
 	if hasFixed && fixed.GreaterThan(decimal.Zero) {
 		return decimal.NewFromInt(1).DivRound(fixed, 8), nil
 	}
@@ -87,16 +95,26 @@ func (p *Provider) GetUSDPerFiat(ctx context.Context, fiatCurrency string) (deci
 		return applyMarkupBps(cached.usdPerFiat, markupBps), nil
 	}
 
-	rate, err := p.fetchMultiSource(ctx, code)
-	if err == nil {
+	// Singleflight prevents thundering herd on upstream rate APIs when cache expires.
+	v, err, _ := p.sf.Do(code, func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		r, fErr := p.fetchMultiSource(fetchCtx, code)
+		if fErr != nil {
+			return decimal.Zero, fErr
+		}
 		p.mu.Lock()
-		p.cache[code] = cachedRate{usdPerFiat: rate, fetchedAt: now}
-		markupBps = p.markupBps
+		p.cache[code] = cachedRate{usdPerFiat: r, fetchedAt: time.Now()}
 		p.mu.Unlock()
-		return applyMarkupBps(rate, markupBps), nil
+		return r, nil
+	})
+	if err == nil {
+		p.mu.RLock()
+		markupBps = p.markupBps
+		p.mu.RUnlock()
+		return applyMarkupBps(v.(decimal.Decimal), markupBps), nil
 	}
 
-	// Fallback to stale cache up to 30 minutes
 	if ok && now.Sub(cached.fetchedAt) <= p.maxStale {
 		return applyMarkupBps(cached.usdPerFiat, markupBps), nil
 	}
@@ -112,15 +130,15 @@ func applyMarkupBps(rate decimal.Decimal, markupBps int) decimal.Decimal {
 }
 
 func (p *Provider) fetchMultiSource(ctx context.Context, code string) (decimal.Decimal, error) {
-	if r, err := p.fetchFrankfurter(ctx, code); err == nil {
+	esc := url.QueryEscape(code)
+	if r, err := p.fetchJSONRate(ctx, "https://api.frankfurter.app/latest?from="+esc+"&to=USD", "frankfurter"); err == nil {
 		return r, nil
 	}
-	return p.fetchOpenERAPI(ctx, code)
+	return p.fetchJSONRate(ctx, "https://open.er-api.com/v6/latest/"+url.PathEscape(code), "open.er-api")
 }
 
-func (p *Provider) fetchFrankfurter(ctx context.Context, code string) (decimal.Decimal, error) {
-	url := fmt.Sprintf("https://api.frankfurter.app/latest?from=%s&to=USD", code)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (p *Provider) fetchJSONRate(ctx context.Context, endpoint, source string) (decimal.Decimal, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return decimal.Zero, err
 	}
@@ -128,50 +146,28 @@ func (p *Provider) fetchFrankfurter(ctx context.Context, code string) (decimal.D
 	if err != nil {
 		return decimal.Zero, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
-		return decimal.Zero, fmt.Errorf("frankfurter status %d", resp.StatusCode)
+		return decimal.Zero, fmt.Errorf("%s status %d", source, resp.StatusCode)
 	}
 	var body struct {
 		Rates map[string]json.Number `json:"rates"`
 	}
-	dec := json.NewDecoder(resp.Body)
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 256<<10))
 	dec.UseNumber()
 	if err := dec.Decode(&body); err != nil {
 		return decimal.Zero, err
 	}
 	n, ok := body.Rates["USD"]
 	if !ok {
-		return decimal.Zero, fmt.Errorf("USD rate missing")
+		return decimal.Zero, fmt.Errorf("%s: USD rate missing", source)
 	}
-	return decimal.NewFromString(n.String())
-}
-
-func (p *Provider) fetchOpenERAPI(ctx context.Context, code string) (decimal.Decimal, error) {
-	url := fmt.Sprintf("https://open.er-api.com/v6/latest/%s", code)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return decimal.Zero, err
+	r, err := decimal.NewFromString(n.String())
+	if err != nil || r.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, fmt.Errorf("%s: invalid rate %q", source, n.String())
 	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return decimal.Zero, fmt.Errorf("open.er-api status %d", resp.StatusCode)
-	}
-	var body struct {
-		Rates map[string]json.Number `json:"rates"`
-	}
-	dec := json.NewDecoder(resp.Body)
-	dec.UseNumber()
-	if err := dec.Decode(&body); err != nil {
-		return decimal.Zero, err
-	}
-	n, ok := body.Rates["USD"]
-	if !ok {
-		return decimal.Zero, fmt.Errorf("USD rate missing")
-	}
-	return decimal.NewFromString(n.String())
+	return r, nil
 }

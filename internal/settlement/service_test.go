@@ -298,3 +298,78 @@ func TestSettlement_UnderpaidToleranceBps(t *testing.T) {
 		t.Fatalf("expected order to be paid within 1%% tolerance, got %s", got.Status)
 	}
 }
+
+func TestSettlement_RescanDoesNotDoubleSpend(t *testing.T) {
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	now := time.Now().UTC()
+	proj := &domain.Project{
+		ID: "proj_ds", TenantID: "default", Name: "DS Test",
+		APIKey: "ak_ds", APISecretEnc: "enc", OrderTTLSeconds: 1800, GracePeriodSeconds: 1800, CreatedAt: now,
+	}
+	if err := st.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	const walletAddr = "0x1111111111111111111111111111111111111111"
+	if err := st.CreateWalletAddress(ctx, &domain.WalletAddress{
+		ID: "wal_ds", TenantID: "default", ProjectID: proj.ID,
+		Chain: "base", Asset: "USDC", Address: walletAddr, Mode: domain.AddressModeFingerprint,
+		IsEnabled: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("create wallet: %v", err)
+	}
+
+	ordA := &domain.Order{
+		ID: "ord_A", TenantID: "default", ProjectID: proj.ID, MerchantOrderID: "M-A", CheckoutToken: "chk_A",
+		FiatCurrency: "USD", FiatAmount: decimal.RequireFromString("10.00"), LockedRate: decimal.NewFromInt(1),
+		Chain: "base", Asset: "USDC", ReceiveAddress: walletAddr, ExpectedAmount: decimal.RequireFromString("10.0001"),
+		PaidAmount: decimal.Zero, RequiredConfirmations: 1, Status: domain.OrderStatusPending, Version: 1,
+		ExpiresAt: now.Add(30 * time.Minute), GraceUntil: now.Add(60 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateOrder(ctx, ordA); err != nil {
+		t.Fatalf("create ordA: %v", err)
+	}
+
+	ev := domain.TransferEvent{
+		Chain: "base", Asset: "USDC", TxHash: "0xspent_tx_1", LogIndex: 0,
+		BlockNumber: 1001, BlockHash: "0xblk1", FromAddress: "0x2222222222222222222222222222222222222222",
+		ToAddress: walletAddr, AmountRaw: "10000100", Decimals: 6,
+	}
+	svc := settlement.NewService(st, nil)
+	if err := svc.HandleTransferEvents(ctx, "base", 1005, []domain.TransferEvent{ev}); err != nil {
+		t.Fatalf("handle first event: %v", err)
+	}
+	gotA, _ := st.GetOrderByID(ctx, "default", "ord_A")
+	if gotA.Status != domain.OrderStatusPaid {
+		t.Fatalf("expected ord_A paid, got %s", gotA.Status)
+	}
+
+	// Order B reuses the freed fingerprint 10.0001 on the same wallet.
+	ordB := &domain.Order{
+		ID: "ord_B", TenantID: "default", ProjectID: proj.ID, MerchantOrderID: "M-B", CheckoutToken: "chk_B",
+		FiatCurrency: "USD", FiatAmount: decimal.RequireFromString("10.00"), LockedRate: decimal.NewFromInt(1),
+		Chain: "base", Asset: "USDC", ReceiveAddress: walletAddr, ExpectedAmount: decimal.RequireFromString("10.0001"),
+		PaidAmount: decimal.Zero, RequiredConfirmations: 1, Status: domain.OrderStatusPending, Version: 1,
+		ExpiresAt: now.Add(30 * time.Minute), GraceUntil: now.Add(60 * time.Minute), CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+	}
+	if err := st.CreateOrder(ctx, ordB); err != nil {
+		t.Fatalf("create ordB: %v", err)
+	}
+
+	// Re-scan the same block/event: ord_B MUST remain pending and MUST NOT steal ord_A's tx!
+	if err := svc.HandleTransferEvents(ctx, "base", 1006, []domain.TransferEvent{ev}); err != nil {
+		t.Fatalf("re-scan handle event: %v", err)
+	}
+	gotB, _ := st.GetOrderByID(ctx, "default", "ord_B")
+	if gotB.Status != domain.OrderStatusPending {
+		t.Fatalf("DOUBLE-SPEND BUG: re-scanned tx settled ord_B (status=%s)", gotB.Status)
+	}
+}

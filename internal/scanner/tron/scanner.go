@@ -1,11 +1,8 @@
 package tron
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -17,54 +14,47 @@ import (
 )
 
 const (
-	tronInitialLookback   = 30 * time.Minute
-	tronTimestampOverlap  = 2 * time.Minute
-	tronMaxTxCacheEntries = 5000
-	tronMaxPagesPerScan   = 20
+	tronInitialLookback = 30 * time.Minute
+	tronOverlapWindow   = 60 * time.Second
+	tronMaxPagesPerScan = 20
 )
 
-type cachedTxBlock struct {
+type txBlockInfo struct {
 	blockNumber uint64
 	blockHash   string
 }
 
-// Scanner polls TronGrid HTTP APIs for enabled TRC20 token transfers with optional TRON-PRO-API-KEY.
 type Scanner struct {
-	meta         chain.ChainMeta
-	tokens       []chain.TokenMeta
-	pool         *scanner.RPCPool
-	apiKey       string
-	client       *http.Client
-	mu           sync.Mutex
-	lastSeenTS   map[string]int64         // watch address + contract -> highest seen block_timestamp (ms)
-	txBlockCache map[string]cachedTxBlock // tx_hash -> confirmed block info (prevents N+1 GetTxStatus calls)
+	rpc        *scanner.RPCClient
+	tokens     []chain.TokenMeta
+	txCache    *scanner.LRUCache[string, txBlockInfo]
+	blockCache *scanner.LRUCache[uint64, string]
+
+	mu         sync.Mutex
+	lastSeenTS map[string]int64
 }
 
 func NewScanner(rpcURLs []string, apiKey string) (*Scanner, error) {
 	meta, ok := chain.GetChain("tron")
 	if !ok {
-		return nil, fmt.Errorf("unsupported chain: tron")
+		return nil, fmt.Errorf("tron chain metadata missing")
 	}
-	tokens := make([]chain.TokenMeta, 0, len(meta.Tokens))
+	var tokens []chain.TokenMeta
 	for _, tm := range meta.Tokens {
-		if !tm.IsEnabled {
-			continue
+		if tm.IsEnabled && tm.ContractAddress != "" {
+			tokens = append(tokens, tm)
 		}
-		normContract, err := chain.NormalizeAddress("tron", tm.ContractAddress)
-		if err != nil {
-			continue
-		}
-		tm.ContractAddress = normContract
-		tokens = append(tokens, tm)
+	}
+	var headers map[string]string
+	if k := strings.TrimSpace(apiKey); k != "" {
+		headers = map[string]string{"TRON-PRO-API-KEY": k}
 	}
 	return &Scanner{
-		meta:         meta,
-		tokens:       tokens,
-		pool:         scanner.NewRPCPool(rpcURLs),
-		apiKey:       strings.TrimSpace(apiKey),
-		client:       &http.Client{Timeout: 15 * time.Second},
-		lastSeenTS:   make(map[string]int64),
-		txBlockCache: make(map[string]cachedTxBlock),
+		rpc:        scanner.NewRPCClient(rpcURLs, 12*time.Second, headers),
+		tokens:     tokens,
+		txCache:    scanner.NewLRUCache[string, txBlockInfo](5000),
+		blockCache: scanner.NewLRUCache[uint64, string](2048),
+		lastSeenTS: make(map[string]int64),
 	}, nil
 }
 
@@ -78,14 +68,15 @@ func (s *Scanner) GetLatestBlock(ctx context.Context) (uint64, error) {
 			} `json:"raw_data"`
 		} `json:"block_header"`
 	}
-	if err := s.postJSON(ctx, "/wallet/getnowblock", map[string]any{}, &resp); err != nil {
+	if err := s.rpc.DoJSON(ctx, "POST", "/wallet/getnowblock", map[string]any{}, &resp); err != nil {
 		return 0, err
+	}
+	if resp.BlockHeader.RawData.Number == 0 {
+		return 0, fmt.Errorf("tron getnowblock returned block 0")
 	}
 	return resp.BlockHeader.RawData.Number, nil
 }
 
-// ScanBlockRange queries TronGrid's TRC20 incoming transfer endpoint per watched merchant address
-// using min_timestamp filtering and a bounded tx->block cache to avoid N+1 rate-limit exhaustion.
 func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64, watchAddresses []string) ([]domain.TransferEvent, error) {
 	if len(watchAddresses) == 0 || len(s.tokens) == 0 {
 		return nil, nil
@@ -101,6 +92,7 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 			var (
 				maxTS       int64
 				fingerprint string
+				txLogSeq    = make(map[string]uint32)
 			)
 			for page := 0; page < tronMaxPagesPerScan; page++ {
 				path := fmt.Sprintf(
@@ -111,8 +103,11 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 					path += "&fingerprint=" + url.QueryEscape(fingerprint)
 				}
 				var resp struct {
-					Data []struct {
+					Success *bool  `json:"success"`
+					Error   string `json:"error"`
+					Data    []struct {
 						TransactionID  string `json:"transaction_id"`
+						Type           string `json:"type"`
 						BlockTimestamp int64  `json:"block_timestamp"`
 						From           string `json:"from"`
 						To             string `json:"to"`
@@ -122,36 +117,48 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 						Fingerprint string `json:"fingerprint"`
 					} `json:"meta"`
 				}
-				if err := s.getJSON(ctx, path, &resp); err != nil {
+				if err := s.rpc.DoJSON(ctx, "GET", path, nil, &resp); err != nil {
 					return nil, err
+				}
+				if (resp.Success != nil && !*resp.Success) || resp.Error != "" {
+					return nil, fmt.Errorf("trongrid error: %s", resp.Error)
 				}
 
 				for _, item := range resp.Data {
+					// P0-1: Reject non-Transfer TRC-20 events (especially Approval spoofing!).
+					if item.Type != "" && !strings.EqualFold(item.Type, "Transfer") {
+						continue
+					}
+
+					info, cached := s.txCache.Get(item.TransactionID)
+					if !cached {
+						blkNum, blkHash, reverted, err := s.GetTxStatus(ctx, item.TransactionID)
+						if err != nil {
+							// Abort without advancing lastSeenTS so transient RPC errors never drop payments.
+							return nil, fmt.Errorf("tron GetTxStatus(%s): %w", item.TransactionID, err)
+						}
+						if reverted || blkNum == 0 {
+							continue
+						}
+						info = txBlockInfo{blockNumber: blkNum, blockHash: blkHash}
+						s.txCache.Put(item.TransactionID, info)
+					}
+
 					if item.BlockTimestamp > maxTS {
 						maxTS = item.BlockTimestamp
 					}
-
-					info, cached := s.getCachedTxBlock(item.TransactionID)
-					if !cached {
-						var (
-							reverted bool
-							err      error
-						)
-						info.blockNumber, info.blockHash, reverted, err = s.GetTxStatus(ctx, item.TransactionID)
-						if err != nil || reverted || info.blockNumber == 0 {
-							continue
-						}
-						s.cacheTxBlock(item.TransactionID, info)
-					}
-
 					if info.blockNumber < fromBlock || info.blockNumber > toBlock {
 						continue
 					}
+
+					logIdx := txLogSeq[item.TransactionID]
+					txLogSeq[item.TransactionID] = logIdx + 1
+
 					out = append(out, domain.TransferEvent{
 						Chain:       "tron",
 						Asset:       tm.Symbol,
 						TxHash:      item.TransactionID,
-						LogIndex:    0,
+						LogIndex:    logIdx,
 						BlockNumber: info.blockNumber,
 						BlockHash:   info.blockHash,
 						FromAddress: item.From,
@@ -176,11 +183,11 @@ func (s *Scanner) ScanBlockRange(ctx context.Context, fromBlock, toBlock uint64,
 	return out, nil
 }
 
-func (s *Scanner) getMinTimestamp(addr string, now time.Time) int64 {
+func (s *Scanner) getMinTimestamp(key string, now time.Time) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if last, ok := s.lastSeenTS[addr]; ok && last > 0 {
-		minTS := last - tronTimestampOverlap.Milliseconds()
+	if ts, ok := s.lastSeenTS[key]; ok && ts > 0 {
+		minTS := ts - tronOverlapWindow.Milliseconds()
 		if minTS > 0 {
 			return minTS
 		}
@@ -188,29 +195,15 @@ func (s *Scanner) getMinTimestamp(addr string, now time.Time) int64 {
 	return now.Add(-tronInitialLookback).UnixMilli()
 }
 
-func (s *Scanner) advanceLastSeenTS(addr string, ts int64) {
+func (s *Scanner) advanceLastSeenTS(key string, ts int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ts > s.lastSeenTS[addr] {
-		s.lastSeenTS[addr] = ts
+	if len(s.lastSeenTS) > 4096 {
+		clear(s.lastSeenTS)
 	}
-}
-
-func (s *Scanner) getCachedTxBlock(txHash string) (cachedTxBlock, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	info, ok := s.txBlockCache[txHash]
-	return info, ok
-}
-
-func (s *Scanner) cacheTxBlock(txHash string, info cachedTxBlock) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.txBlockCache) >= tronMaxTxCacheEntries {
-		// Evict cache cleanly to keep memory bounded on 1C1G VPS deployments.
-		s.txBlockCache = make(map[string]cachedTxBlock, 256)
+	if ts > s.lastSeenTS[key] {
+		s.lastSeenTS[key] = ts
 	}
-	s.txBlockCache[txHash] = info
 }
 
 func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, string, bool, error) {
@@ -221,85 +214,32 @@ func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, strin
 			Result string `json:"result"`
 		} `json:"receipt"`
 	}
-	if err := s.postJSON(ctx, "/wallet/gettransactioninfobyid", map[string]any{"value": txHash}, &resp); err != nil {
+	if err := s.rpc.DoJSON(ctx, "POST", "/wallet/gettransactioninfobyid", map[string]string{"value": txHash}, &resp); err != nil {
 		return 0, "", false, err
 	}
 	if resp.ID == "" || resp.BlockNumber == 0 {
 		return 0, "", true, nil
 	}
 	reverted := resp.Receipt.Result != "" && strings.ToUpper(resp.Receipt.Result) != "SUCCESS"
-	blkHash := ""
+	var blockHash string
 	if !reverted {
-		blkHash = s.lookupBlockHash(ctx, resp.BlockNumber)
+		blockHash = s.lookupBlockHash(ctx, resp.BlockNumber)
 	}
-	return resp.BlockNumber, blkHash, reverted, nil
+	return resp.BlockNumber, blockHash, reverted, nil
 }
 
-// lookupBlockHash fetches the canonical Tron blockID for reorg verification.
-// Failures degrade gracefully to empty string so confirmation checks are never blocked.
 func (s *Scanner) lookupBlockHash(ctx context.Context, blockNum uint64) string {
+	if h, ok := s.blockCache.Get(blockNum); ok {
+		return h
+	}
 	var resp struct {
 		BlockID string `json:"blockID"`
 	}
-	if err := s.postJSON(ctx, "/wallet/getblockbynum", map[string]any{"num": blockNum}, &resp); err != nil {
+	if err := s.rpc.DoJSON(ctx, "POST", "/wallet/getblockbynum", map[string]uint64{"num": blockNum}, &resp); err != nil {
 		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(resp.BlockID))
-}
-
-func (s *Scanner) getJSON(ctx context.Context, path string, out any) error {
-	endpoint, err := s.pool.Pick()
-	if err != nil {
-		return err
+	if resp.BlockID != "" {
+		s.blockCache.Put(blockNum, resp.BlockID)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+path, nil)
-	if err != nil {
-		return err
-	}
-	if s.apiKey != "" {
-		req.Header.Set("TRON-PRO-API-KEY", s.apiKey)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		s.pool.ReportFailure(endpoint)
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		s.pool.ReportFailure(endpoint)
-		return fmt.Errorf("tron GET %s status %d", path, resp.StatusCode)
-	}
-	s.pool.ReportSuccess(endpoint)
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func (s *Scanner) postJSON(ctx context.Context, path string, body any, out any) error {
-	endpoint, err := s.pool.Pick()
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(endpoint, "/")+path, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if s.apiKey != "" {
-		req.Header.Set("TRON-PRO-API-KEY", s.apiKey)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		s.pool.ReportFailure(endpoint)
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		s.pool.ReportFailure(endpoint)
-		return fmt.Errorf("tron POST %s status %d", path, resp.StatusCode)
-	}
-	s.pool.ReportSuccess(endpoint)
-	return json.NewDecoder(resp.Body).Decode(out)
+	return resp.BlockID
 }

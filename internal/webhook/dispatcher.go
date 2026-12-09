@@ -3,6 +3,7 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openpaygate/openpaygate/internal/domain"
@@ -26,6 +28,11 @@ var retrySchedule = []time.Duration{
 	1 * time.Hour,
 }
 
+const (
+	webhookBatchSize   = 32
+	webhookConcurrency = 16
+)
+
 type Dispatcher struct {
 	store             domain.Store
 	masterKey         []byte
@@ -39,8 +46,6 @@ type Dispatcher struct {
 	demoInternalReceiver func(req *http.Request) (int, []byte)
 }
 
-// SetDemoInternalReceiver routes webhook deliveries targeting exactURL (or exactURL?...)
-// directly to an in-process receiver in DEMO_MODE without weakening SSRF protection for any other host.
 func (d *Dispatcher) SetDemoInternalReceiver(exactURL string, fn func(req *http.Request) (int, []byte)) {
 	d.demoInternalURL = strings.TrimSpace(exactURL)
 	d.demoInternalReceiver = fn
@@ -64,7 +69,6 @@ func NewDispatcher(store domain.Store, masterKey []byte, allowHTTP bool) *Dispat
 	}
 }
 
-// Nudge wakes up the dispatcher immediately after an Outbox transaction commits.
 func (d *Dispatcher) Nudge() {
 	select {
 	case d.nudgeCh <- struct{}{}:
@@ -77,7 +81,9 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	for {
-		d.processBatch(ctx)
+		// Drain until empty so bursts > batchSize don't stall for pollInterval.
+		for d.processBatch(ctx) >= webhookBatchSize && ctx.Err() == nil {
+		}
 		select {
 		case <-ctx.Done():
 			slog.Info("webhook dispatcher stopped cleanly")
@@ -88,17 +94,42 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	}
 }
 
-func (d *Dispatcher) processBatch(ctx context.Context) {
-	due, err := d.store.ClaimDueWebhooks(ctx, time.Now().UTC(), 30*time.Second, 20)
+func (d *Dispatcher) processBatch(ctx context.Context) int {
+	due, err := d.store.ClaimDueWebhooks(ctx, time.Now().UTC(), 30*time.Second, webhookBatchSize)
 	if err != nil {
 		slog.Error("claim due webhooks failed", "err", err)
-		return
+		return 0
 	}
+	if len(due) == 0 {
+		return 0
+	}
+
+	sem := make(chan struct{}, webhookConcurrency)
+	var wg sync.WaitGroup
 	for _, item := range due {
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		d.deliverOne(ctx, item)
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(it *domain.WebhookDelivery) {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			d.deliverOne(ctx, it)
+		}(item)
+	}
+	wg.Wait()
+	return len(due)
+}
+
+func (d *Dispatcher) persistDelivery(ctx context.Context, item *domain.WebhookDelivery) {
+	// Detach from worker cancel so a graceful SIGINT after HTTP 200 still commits delivery state.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	if err := d.store.UpdateWebhookDelivery(saveCtx, item); err != nil {
+		slog.Error("update webhook delivery failed", "webhook_id", item.ID, "err", err)
 	}
 }
 
@@ -109,39 +140,41 @@ func (d *Dispatcher) deliverOne(ctx context.Context, item *domain.WebhookDeliver
 
 	if !d.skipURLValidation && !d.isDemoInternalTarget(item.TargetURL) {
 		if err := security.ValidateWebhookURL(item.TargetURL, d.allowHTTP); err != nil {
-			d.markFailure(ctx, item, 0, fmt.Sprintf("ssrf blocked: %v", err), now)
+			d.markFailure(ctx, item, 0, fmt.Sprintf("ssrf blocked: %v", err), now, true)
 			return
 		}
 	}
 
-	// Resolve order & project to determine delivery protocol (standard HMAC POST vs EasyPay MD5 GET).
-	var (
-		orderObj *domain.Order
-		proj     *domain.Project
-		secret   []byte
-	)
-	if o, err := d.store.GetOrderByID(ctx, item.TenantID, item.OrderID); err == nil {
-		orderObj = o
-		if p, err := d.store.GetProjectByID(ctx, o.TenantID, o.ProjectID); err == nil {
-			proj = p
-			if p.WebhookSecretEnc != "" {
-				if plain, err := security.DecryptAESGCM(d.masterKey, p.WebhookSecretEnc); err == nil {
-					secret = plain
-				}
-			}
-		}
+	// Never silently downgrade to unsigned or wrong protocol on transient DB/decrypt errors.
+	orderObj, err := d.store.GetOrderByID(ctx, item.TenantID, item.OrderID)
+	if err != nil {
+		d.markFailure(ctx, item, 0, fmt.Sprintf("load order failed: %v", err), now, errors.Is(err, domain.ErrNotFound))
+		return
+	}
+	proj, err := d.store.GetProjectByID(ctx, orderObj.TenantID, orderObj.ProjectID)
+	if err != nil {
+		d.markFailure(ctx, item, 0, fmt.Sprintf("load project failed: %v", err), now, errors.Is(err, domain.ErrNotFound))
+		return
 	}
 
-	if orderObj != nil && proj != nil {
-		if epMeta, ok := security.ParseEasyPayMeta(orderObj.MetadataJSON); ok {
-			d.deliverEasyPay(ctx, item, orderObj, proj, epMeta, now)
+	if epMeta, ok := security.ParseEasyPayMeta(orderObj.MetadataJSON); ok {
+		d.deliverEasyPay(ctx, item, orderObj, proj, epMeta, now)
+		return
+	}
+
+	var secret []byte
+	if proj.WebhookSecretEnc != "" {
+		plain, err := security.DecryptAESGCM(d.masterKey, proj.WebhookSecretEnc)
+		if err != nil {
+			d.markFailure(ctx, item, 0, "failed to decrypt webhook secret", now, false)
 			return
 		}
+		secret = plain
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, item.TargetURL, bytes.NewBufferString(item.Payload))
 	if err != nil {
-		d.markFailure(ctx, item, 0, err.Error(), now)
+		d.markFailure(ctx, item, 0, err.Error(), now, true)
 		return
 	}
 	ts := strconv.FormatInt(now.Unix(), 10)
@@ -149,77 +182,51 @@ func (d *Dispatcher) deliverOne(ctx context.Context, item *domain.WebhookDeliver
 	req.Header.Set("X-Webhook-Id", item.ID)
 	req.Header.Set("X-Webhook-Timestamp", ts)
 	if len(secret) > 0 {
-		sig := security.SignHMACSHA256(secret, []byte(ts+"."+item.Payload))
-		req.Header.Set("X-Webhook-Signature", sig)
+		req.Header.Set("X-Webhook-Signature", security.SignHMACSHA256(secret, []byte(ts+"."+item.Payload)))
 	}
 
-	var status int
-	if d.isDemoInternalTarget(item.TargetURL) {
-		status, _ = d.demoInternalReceiver(req)
-	} else {
-		resp, err := d.client.Do(req)
-		if err != nil {
-			d.markFailure(ctx, item, 0, err.Error(), now)
-			return
-		}
-		defer resp.Body.Close()
-		status = resp.StatusCode
+	status, _, err := d.executeRequest(req, item.TargetURL, false)
+	if err != nil {
+		d.markFailure(ctx, item, 0, err.Error(), now, false)
+		return
 	}
 	item.LastHTTPStatus = &status
 	if status >= 200 && status < 300 {
-		item.Status = domain.WebhookStatusDelivered
-		item.LastError = ""
-		metrics.Default.IncCounter("openpaygate_webhook_deliveries_total", map[string]string{"status": "delivered"})
-		if err := d.store.UpdateWebhookDelivery(ctx, item); err != nil {
-			slog.Error("update delivered webhook failed", "webhook_id", item.ID, "err", err)
-		}
+		d.markDelivered(ctx, item, "")
 		return
 	}
-
-	d.markFailure(ctx, item, status, fmt.Sprintf("non-2xx status: %d", status), now)
+	d.markFailure(ctx, item, status, fmt.Sprintf("non-2xx status: %d", status), now, false)
 }
 
 func (d *Dispatcher) deliverEasyPay(ctx context.Context, item *domain.WebhookDelivery, o *domain.Order, proj *domain.Project, epMeta *security.EasyPayOrderMeta, now time.Time) {
-	// EasyPay protocol only has TRADE_SUCCESS; never notify merchant on expired/underpaid/late_paid events!
 	if item.EventType != "order.paid" && item.EventType != "order.overpaid" {
-		item.Status = domain.WebhookStatusDelivered
-		item.LastError = fmt.Sprintf("skipped: easypay protocol only delivers paid/overpaid (got %s)", item.EventType)
-		if err := d.store.UpdateWebhookDelivery(ctx, item); err != nil {
-			slog.Error("update skipped easypay webhook failed", "webhook_id", item.ID, "err", err)
-		}
+		d.markDelivered(ctx, item, fmt.Sprintf("skipped: easypay protocol only delivers paid/overpaid (got %s)", item.EventType))
 		return
 	}
 	if !proj.EasyPayEnabled || proj.EasyPaySecretEnc == "" {
-		d.markFailure(ctx, item, 0, "easypay not enabled or missing secret", now)
+		d.markFailure(ctx, item, 0, "easypay not enabled or missing secret", now, true)
 		return
 	}
 	epSecret, err := security.DecryptAESGCM(d.masterKey, proj.EasyPaySecretEnc)
 	if err != nil {
-		d.markFailure(ctx, item, 0, "failed to decrypt easypay secret", now)
+		d.markFailure(ctx, item, 0, "failed to decrypt easypay secret", now, false)
 		return
 	}
 
-	epType := epMeta.Type
+	epType, epName, epMoney := epMeta.Type, epMeta.Name, epMeta.Money
 	if epType == "" {
 		epType = "usdt"
 	}
-	epName := epMeta.Name
 	if epName == "" {
 		epName = "Order"
 	}
-	epMoney := epMeta.Money
 	if epMoney == "" {
 		epMoney = o.FiatAmount.StringFixed(2)
 	}
 
 	params := url.Values{
-		"pid":          {proj.APIKey},
-		"trade_no":     {o.ID},
-		"out_trade_no": {o.MerchantOrderID},
-		"type":         {epType},
-		"name":         {epName},
-		"money":        {epMoney},
-		"trade_status": {"TRADE_SUCCESS"},
+		"pid": {proj.APIKey}, "trade_no": {o.ID}, "out_trade_no": {o.MerchantOrderID},
+		"type": {epType}, "name": {epName}, "money": {epMoney}, "trade_status": {"TRADE_SUCCESS"},
 	}
 	if epMeta.Param != "" {
 		params.Set("param", epMeta.Param)
@@ -227,53 +234,62 @@ func (d *Dispatcher) deliverEasyPay(ctx context.Context, item *domain.WebhookDel
 
 	signedURL, err := security.BuildEasyPaySignedURL(item.TargetURL, params, string(epSecret))
 	if err != nil {
-		d.markFailure(ctx, item, 0, fmt.Sprintf("invalid easypay notify_url: %v", err), now)
+		d.markFailure(ctx, item, 0, fmt.Sprintf("invalid easypay notify_url: %v", err), now, true)
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signedURL, nil)
+	if err != nil {
+		d.markFailure(ctx, item, 0, err.Error(), now, true)
 		return
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, signedURL, nil)
+	status, bodyBytes, err := d.executeRequest(req, item.TargetURL, true)
 	if err != nil {
-		d.markFailure(ctx, item, 0, err.Error(), now)
+		d.markFailure(ctx, item, 0, err.Error(), now, false)
 		return
-	}
-	var (
-		status    int
-		bodyBytes []byte
-	)
-	if d.isDemoInternalTarget(item.TargetURL) {
-		status, bodyBytes = d.demoInternalReceiver(req)
-	} else {
-		resp, err := d.client.Do(req)
-		if err != nil {
-			d.markFailure(ctx, item, 0, err.Error(), now)
-			return
-		}
-		defer resp.Body.Close()
-		bodyBytes, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
-		status = resp.StatusCode
 	}
 	bodyText := strings.ToLower(strings.TrimSpace(string(bodyBytes)))
 	item.LastHTTPStatus = &status
-
-	if status >= 200 && status < 300 && strings.Contains(bodyText, "success") {
-		item.Status = domain.WebhookStatusDelivered
-		item.LastError = ""
-		metrics.Default.IncCounter("openpaygate_webhook_deliveries_total", map[string]string{"status": "delivered"})
-		if err := d.store.UpdateWebhookDelivery(ctx, item); err != nil {
-			slog.Error("update delivered easypay webhook failed", "webhook_id", item.ID, "err", err)
-		}
+	if status >= 200 && status < 300 && (bodyText == "success" || bodyText == "ok") {
+		d.markDelivered(ctx, item, "")
 		return
 	}
-
-	d.markFailure(ctx, item, status, fmt.Sprintf("easypay callback rejected: status=%d body=%q", status, bodyText), now)
+	d.markFailure(ctx, item, status, fmt.Sprintf("easypay callback rejected: status=%d body=%q", status, bodyText), now, false)
 }
 
-func (d *Dispatcher) markFailure(ctx context.Context, item *domain.WebhookDelivery, httpStatus int, errMsg string, now time.Time) {
+func (d *Dispatcher) executeRequest(req *http.Request, targetURL string, readBody bool) (int, []byte, error) {
+	if d.isDemoInternalTarget(targetURL) {
+		status, body := d.demoInternalReceiver(req)
+		return status, body, nil
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
+	}()
+	var body []byte
+	if readBody {
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+	}
+	return resp.StatusCode, body, nil
+}
+
+func (d *Dispatcher) markDelivered(ctx context.Context, item *domain.WebhookDelivery, note string) {
+	item.Status = domain.WebhookStatusDelivered
+	item.LastError = note
+	metrics.Default.IncCounter("openpaygate_webhook_deliveries_total", map[string]string{"status": "delivered"})
+	d.persistDelivery(ctx, item)
+}
+
+func (d *Dispatcher) markFailure(ctx context.Context, item *domain.WebhookDelivery, httpStatus int, errMsg string, now time.Time, permanent bool) {
 	if httpStatus > 0 {
 		item.LastHTTPStatus = &httpStatus
 	}
 	item.LastError = errMsg
-	if item.AttemptCount > len(retrySchedule) {
+	if permanent || item.AttemptCount > len(retrySchedule) {
 		item.Status = domain.WebhookStatusFailed
 		metrics.Default.IncCounter("openpaygate_webhook_deliveries_total", map[string]string{"status": "failed"})
 	} else {
@@ -281,7 +297,5 @@ func (d *Dispatcher) markFailure(ctx context.Context, item *domain.WebhookDelive
 		item.NextRetryAt = now.Add(retrySchedule[item.AttemptCount-1])
 		metrics.Default.IncCounter("openpaygate_webhook_deliveries_total", map[string]string{"status": "retry"})
 	}
-	if err := d.store.UpdateWebhookDelivery(ctx, item); err != nil {
-		slog.Error("update failed webhook status failed", "webhook_id", item.ID, "err", err)
-	}
+	d.persistDelivery(ctx, item)
 }
