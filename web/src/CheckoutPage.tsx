@@ -456,12 +456,12 @@ export default function CheckoutPage({
               ) : (
                 <IconLogo size={34} />
               )}
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 14.5 }}>{merchantTitle}</div>
-                <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>{state.order_id}</div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{merchantTitle}</div>
+                <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{state.order_id}</div>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               {isPayable && (
                 <span className={`badge ${localRemaining < 180 ? 'badge-warn' : 'badge-neutral'} mono`}>
                   <IconClock size={12} />

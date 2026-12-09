@@ -471,6 +471,9 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
 .modal-card {
   width: 100%;
   max-width: 480px;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -483,12 +486,15 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
 }
 .modal-body {
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .modal-footer {
   padding: 14px 22px;
@@ -497,6 +503,18 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .toast {
@@ -547,6 +565,7 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
 
 .checkout-canvas {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -582,10 +601,12 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 .merchant-avatar {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 10px;
   background: var(--primary-soft);
   color: var(--primary);
@@ -603,6 +624,7 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .checkout-fiat {
@@ -832,8 +854,55 @@ table.data-table tbody tr:hover td { background: var(--surface-hover); }
   .page-content { padding: 16px; }
 }
 
+@media (max-width: 720px) {
+  .input, .select {
+    font-size: 16px;
+  }
+}
+
 @media (max-width: 560px) {
   .kpi-grid {
     grid-template-columns: 1fr;
+  }
+  .form-grid-2,
+  .form-grid-3 {
+    grid-template-columns: 1fr;
+  }
+  .modal-backdrop {
+    padding: 12px;
+  }
+  .modal-card {
+    max-height: calc(100dvh - 24px);
+  }
+  .modal-header,
+  .modal-body,
+  .modal-footer {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .toast {
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    max-width: none;
+  }
+  .checkout-canvas {
+    padding: 14px 12px;
+  }
+  .checkout-header {
+    padding: 14px 16px;
+    gap: 8px;
+  }
+  .checkout-amount-banner {
+    padding: 16px;
+  }
+  .checkout-crypto {
+    font-size: 22px;
+  }
+  .checkout-body {
+    padding: 16px;
+  }
+  .auth-card {
+    padding: 24px 20px;
   }
 }

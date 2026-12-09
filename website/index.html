@@ -254,7 +254,7 @@
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
           </svg>
         </button>
-        <a class="btn btn-primary btn-sm" href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-primary btn-sm header-github-btn" href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer" aria-label="OpenPayGate on GitHub">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.38 6.84 9.74.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.36 1.12 2.94.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.7.12 2.5.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2z" />
           </svg>
@@ -553,7 +553,8 @@
         </div>
 
         <div class="arch-card" data-reveal>
-          <svg class="arch-svg" viewBox="0 0 1040 340" role="img" aria-label="OpenPayGate non-custodial payment architecture diagram showing direct transfer from payer wallet to merchant wallet while OpenPayGate monitors RPC nodes and dispatches signed webhooks">
+          <div class="arch-svg-wrap">
+          <svg class="arch-svg" viewBox="0 -28 1040 368" role="img" aria-label="OpenPayGate non-custodial payment architecture diagram showing direct transfer from payer wallet to merchant wallet while OpenPayGate monitors RPC nodes and dispatches signed webhooks">
             <defs>
               <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366f1" />
@@ -564,8 +565,8 @@
             </defs>
 
             <path class="flow-dash" d="M 210 68 C 430 14, 610 14, 830 68" fill="none" stroke="#10b981" stroke-width="2.8" marker-end="url(#arrow-green)" />
-            <rect x="348" y="12" width="344" height="30" rx="15" fill="var(--emerald-bg)" stroke="#10b981" stroke-width="1" />
-            <text x="520" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--emerald)">100% Non-Custodial Direct USDT / USDC Transfer</text>
+            <rect x="348" y="-22" width="344" height="30" rx="15" fill="var(--emerald-bg)" stroke="#10b981" stroke-width="1" />
+            <text x="520" y="-2" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--emerald)">100% Non-Custodial Direct USDT / USDC Transfer</text>
 
             <rect x="24" y="68" width="210" height="84" rx="12" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
             <text x="129" y="100" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">Payer Wallet</text>
@@ -610,10 +611,12 @@
 
             <line x1="234" y1="126" x2="312" y2="146" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
             <line x1="234" y1="248" x2="312" y2="248" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
-            <line x1="312" y1="272" x2="234" y2="272" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-green)" />
+            <line x1="315" y1="272" x2="237" y2="272" stroke="#10b981" stroke-width="2" marker-end="url(#arrow-green)" />
             <line x1="725" y1="252" x2="803" y2="252" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)" />
             <line x1="911" y1="210" x2="911" y2="155" stroke="#6366f1" stroke-width="1.5" stroke-dasharray="4 4" />
           </svg>
+          </div>
+          <p class="arch-swipe-hint" aria-hidden="true">← Swipe horizontally to inspect architecture →</p>
 
           <div class="arch-notes">
             <div class="arch-note">

@@ -1822,7 +1822,7 @@ export default function AdminPage({
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <input
                     className="input"
-                    style={{ width: 250, height: 34 }}
+                    style={{ width: '100%', maxWidth: 250, flex: '1 1 180px', height: 34 }}
                     value={orderQuery}
                     onChange={(e) => setOrderQuery(e.target.value)}
                     onKeyDown={(e) => {
@@ -2062,7 +2062,7 @@ export default function AdminPage({
 
           {/* SYSTEM SETTINGS PAGE */}
           {page === 'settings' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 18 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: 18 }}>
               <div className="panel">
                 <div className="panel-header">
                   <div>
@@ -2203,7 +2203,7 @@ export default function AdminPage({
 
           {/* SECURITY & 2FA PAGE */}
           {page === 'security' && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 18 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px, 100%), 1fr))', gap: 18 }}>
               {/* Change Password */}
               <div className="panel">
                 <div className="panel-header">
@@ -2344,7 +2344,7 @@ export default function AdminPage({
                 <label>Webhook URL</label>
                 <input className="input" value={editProjWebhook} onChange={(e) => setEditProjWebhook(e.target.value)} placeholder="https://..." />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label>{t.orderTTL}</label>
                   <input className="input mono" type="number" value={editProjTTL} onChange={(e) => setEditProjTTL(e.target.value)} />
@@ -2420,7 +2420,7 @@ export default function AdminPage({
                   {projects.map((p) => <option key={p.ID} value={p.ID}>{p.Name} ({p.APIKey})</option>)}
                 </select>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label>Chain</label>
                   <select className="select" value={walletChain} onChange={(e) => handleWalletChainChange(e.target.value)}>
@@ -2519,7 +2519,7 @@ export default function AdminPage({
                 <label>Amount (USD)</label>
                 <input className="input mono" value={testAmount} onChange={(e) => setTestAmount(e.target.value)} placeholder="19.90" />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label>Chain (optional)</label>
                   <select className="select" value={testChain} onChange={(e) => handleTestChainChange(e.target.value)}>
@@ -2609,7 +2609,7 @@ export default function AdminPage({
                   />
                 </div>
               )}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+              <div className="form-grid-3">
                 <div className="field">
                   <label>{lang === 'zh' ? '确认数' : 'Confirmations'}</label>
                   <input className="input mono" type="number" value={editChainConfs} onChange={(e) => setEditChainConfs(e.target.value)} />
@@ -2665,7 +2665,7 @@ export default function AdminPage({
               <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
             </div>
             <div className="modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label>{lang === 'zh' ? '代币符号 (Symbol)' : 'Symbol'}</label>
                   <input className="input mono" value={newTokSymbol} onChange={(e) => setNewTokSymbol(e.target.value)} placeholder="USDC / DAI / FDUSD" />
@@ -2726,7 +2726,7 @@ export default function AdminPage({
               <button className="btn btn-ghost btn-sm" onClick={() => setModal(null)}><IconClose /></button>
             </div>
             <div className="modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label>{lang === 'zh' ? '链 ID（唯一标识）' : 'Chain ID (slug)'}</label>
                   <input className="input mono" value={newChainID} onChange={(e) => setNewChainID(e.target.value)} placeholder="optimism" />
@@ -2736,7 +2736,7 @@ export default function AdminPage({
                   <input className="input" value={newChainName} onChange={(e) => setNewChainName(e.target.value)} placeholder="OP Mainnet" />
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+              <div className="form-grid-3">
                 <div className="field">
                   <label>EVM Chain ID</label>
                   <input className="input mono" type="number" value={newChainEVMID} onChange={(e) => setNewChainEVMID(e.target.value)} placeholder="10" />
@@ -2761,7 +2761,7 @@ export default function AdminPage({
                   placeholder="https://mainnet.optimism.io"
                 />
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="form-grid-2">
                 <div className="field">
                   <label>{lang === 'zh' ? '交易浏览器前缀（可选）' : 'Tx Explorer Prefix'}</label>
                   <input className="input mono" value={newChainTxExp} onChange={(e) => setNewChainTxExp(e.target.value)} placeholder="https://optimistic.etherscan.io/tx/" />
