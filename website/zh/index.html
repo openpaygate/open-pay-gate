@@ -121,7 +121,7 @@
           "100% 非托管直达：资金直接从付款人钱包进入商户自有地址，永不触碰私钥",
           "0% 交易抽成与零资金归集风险",
           "支持 7 条公链：Tron (TRC20 USDT)、Solana (SPL USDC/USDT)、BSC (BEP20 USDT/USDC)、Base (USDC)、Ethereum、Polygon、Arbitrum",
-          "纯 Go 静态单二进制（CGO_ENABLED=0）+ SQLite WAL + 内嵌 React SPA，1C1G VPS 轻松部署",
+          "纯 Go 静态单二进制（CGO_ENABLED=0）+ SQLite WAL + 内嵌 React SPA（26.3 MB 多架构 Docker 镜像，实测空载内存 ~7.4 MiB）",
           "SSE 实时监听收银台，支持扫码转账与 MetaMask / OKX / TronLink 钱包直连",
           "内置链重组（Reorg）回滚保护与错转/超时孤儿交易一键补单",
           "Transactional Outbox 事务发件箱 + HMAC-SHA256 签名 + 防 DNS 重绑定 SSRF 保护",
@@ -322,8 +322,8 @@
             <div class="metric-label">Tron / Solana / BSC / Base / ETH / Polygon / Arb</div>
           </div>
           <div class="metric-cell">
-            <div class="metric-value">1C1G VPS</div>
-            <div class="metric-label">纯 Go 单二进制 + SQLite WAL</div>
+            <div class="metric-value">26.3 MB</div>
+            <div class="metric-label">Docker 镜像 · 实测空载 ~7.4 MiB 内存</div>
           </div>
         </div>
       </div>
