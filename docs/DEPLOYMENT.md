@@ -31,7 +31,7 @@ BASE_RPC_URLS=https://your-base-rpc-primary,https://mainnet.base.org
 
 ### Step 2: Start Container
 
-On a 1C1G VPS, **avoid building from source on the server** — [docker-compose.yml](../docker-compose.yml) already uses the pre-built multi-arch image (`ghcr.io/openpaygate/open-pay-gate:latest`) by default:
+On a 1C1G VPS, **avoid building from source on the server** — [docker-compose.yml](../docker-compose.yml) already uses the pre-built multi-arch image (`ghcr.io/openpaygate/openpaygate:latest`) by default:
 
 ```bash
 docker compose up -d

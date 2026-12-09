@@ -60,7 +60,8 @@
           "height": 512
         },
         "sameAs": [
-          "https://github.com/openpaygate/open-pay-gate"
+          "https://github.com/openpaygate",
+          "https://github.com/openpaygate/openpaygate"
         ]
       },
       {
@@ -86,7 +87,7 @@
         "about": {
           "@id": "https://openpaygate.github.io/#software"
         },
-        "dateModified": "2026-12-08"
+        "dateModified": "2026-12-09"
       },
       {
         "@type": ["SoftwareApplication", "SoftwareSourceCode"],
@@ -107,8 +108,8 @@
           "price": "0",
           "priceCurrency": "USD"
         },
-        "codeRepository": "https://github.com/openpaygate/open-pay-gate",
-        "downloadUrl": "https://github.com/openpaygate/open-pay-gate/releases",
+        "codeRepository": "https://github.com/openpaygate/openpaygate",
+        "downloadUrl": "https://github.com/openpaygate/openpaygate/releases",
         "url": "https://openpaygate.github.io/",
         "image": "https://openpaygate.github.io/assets/og-card.png",
         "screenshot": [
@@ -200,7 +201,7 @@
           },
           {
             "@type": "Question",
-            "name": "Can I migrate from EasyPay / DujiaoPay (独角数卡, V2Board, XBoard) without rewriting code?",
+            "name": "Can I migrate from EasyPay / DujiaoPay (Dujiaoka, V2Board, XBoard) without rewriting code?",
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "Yes. OpenPayGate ships with a native EasyPay compatibility layer (/easypay/submit.php and /easypay/mapi.php) with an isolated rotatable MD5 secret, enabling drop-in replacement for Dujiaoka, V2Board, XBoard, and other EasyPay-compatible stores."
@@ -253,7 +254,7 @@
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
           </svg>
         </button>
-        <a class="btn btn-primary btn-sm" href="https://github.com/openpaygate/open-pay-gate" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-primary btn-sm" href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.38 6.84 9.74.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.36 1.12 2.94.85.09-.66.35-1.12.63-1.38-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.7.12 2.5.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2z" />
           </svg>
@@ -291,13 +292,13 @@
 
         <div class="hero-cta">
           <a class="btn btn-primary" href="#quickstart">Deploy in 3 Minutes →</a>
-          <a class="btn btn-secondary" href="https://github.com/openpaygate/open-pay-gate" target="_blank" rel="noopener noreferrer">View Source on GitHub</a>
-          <a class="btn btn-secondary" href="./llms.txt">llms.txt</a>
+          <a class="btn btn-secondary" href="#preview">Preview UI</a>
+          <a class="btn btn-secondary" href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer">View Source on GitHub</a>
         </div>
 
         <div class="quick-cmd" role="region" aria-label="Quick start command">
           <span class="cmd-prompt" aria-hidden="true">$</span>
-          <code id="hero-cmd">docker compose -f docker-compose.test.yml up dev</code>
+          <code id="hero-cmd">git clone https://github.com/openpaygate/openpaygate.git &amp;&amp; cd openpaygate &amp;&amp; docker compose -f docker-compose.test.yml up dev</code>
           <button class="copy-btn" type="button" data-copy="hero-cmd" data-copied="Copied!">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="9" y="9" width="13" height="13" rx="2" />
@@ -961,8 +962,8 @@ Merchant KEY: &lt;isolated_easypay_secret_from_admin&gt;
             Stop paying 0.5%–1% custodial fees or risking frozen merchant balances. Deploy OpenPayGate in 3 minutes and receive USDT &amp; USDC straight into your own wallet.
           </p>
           <div class="hero-cta" style="margin-bottom: 0;">
-            <a class="btn cta-btn-white" href="https://github.com/openpaygate/open-pay-gate" target="_blank" rel="noopener noreferrer">Star &amp; Deploy on GitHub →</a>
-            <a class="btn cta-btn-glass" href="https://github.com/openpaygate/open-pay-gate/blob/main/docs/DEPLOYMENT.md" target="_blank" rel="noopener noreferrer">Read Deployment Guide</a>
+            <a class="btn cta-btn-white" href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer">Star &amp; Deploy on GitHub →</a>
+            <a class="btn cta-btn-glass" href="https://github.com/openpaygate/openpaygate/blob/main/docs/DEPLOYMENT.md" target="_blank" rel="noopener noreferrer">Read Deployment Guide</a>
           </div>
         </div>
       </div>
@@ -987,18 +988,18 @@ Merchant KEY: &lt;isolated_easypay_secret_from_admin&gt;
         <div class="footer-col">
           <h3>Documentation</h3>
           <ul>
-            <li><a href="https://github.com/openpaygate/open-pay-gate/blob/main/docs/API.md" target="_blank" rel="noopener noreferrer">REST API &amp; Webhooks</a></li>
-            <li><a href="https://github.com/openpaygate/open-pay-gate/blob/main/docs/DEPLOYMENT.md" target="_blank" rel="noopener noreferrer">Production Deployment</a></li>
-            <li><a href="https://github.com/openpaygate/open-pay-gate/blob/main/docs/EASYPAY.md" target="_blank" rel="noopener noreferrer">EasyPay Integration</a></li>
-            <li><a href="https://github.com/openpaygate/open-pay-gate/tree/main/examples" target="_blank" rel="noopener noreferrer">SDK Examples (Node/Py/Go/PHP)</a></li>
+            <li><a href="https://github.com/openpaygate/openpaygate/blob/main/docs/API.md" target="_blank" rel="noopener noreferrer">REST API &amp; Webhooks</a></li>
+            <li><a href="https://github.com/openpaygate/openpaygate/blob/main/docs/DEPLOYMENT.md" target="_blank" rel="noopener noreferrer">Production Deployment</a></li>
+            <li><a href="https://github.com/openpaygate/openpaygate/blob/main/docs/EASYPAY.md" target="_blank" rel="noopener noreferrer">EasyPay Integration</a></li>
+            <li><a href="https://github.com/openpaygate/openpaygate/tree/main/examples" target="_blank" rel="noopener noreferrer">SDK Examples (Node/Py/Go/PHP)</a></li>
           </ul>
         </div>
 
         <div class="footer-col">
           <h3>Project</h3>
           <ul>
-            <li><a href="https://github.com/openpaygate/open-pay-gate" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
-            <li><a href="https://github.com/openpaygate/open-pay-gate/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 License</a></li>
+            <li><a href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
+            <li><a href="https://github.com/openpaygate/openpaygate/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 License</a></li>
             <li><a href="./zh/" hreflang="zh-CN">简体中文官网</a></li>
           </ul>
         </div>

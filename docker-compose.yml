@@ -2,7 +2,7 @@ services:
   openpaygate:
     # Default: use pre-built multi-arch image (fast & safe on 1C1G VPS).
     # To build locally from source instead, comment out `image:` and uncomment `build:`.
-    image: ghcr.io/openpaygate/open-pay-gate:latest
+    image: ghcr.io/openpaygate/openpaygate:latest
     # build:
     #   context: .
     #   dockerfile: Dockerfile

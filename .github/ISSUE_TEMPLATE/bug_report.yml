@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a bug in OpenPayGate (do not report security vulnerabilities here)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please use [GitHub Security Advisories](https://github.com/openpaygate/openpaygate/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: OpenPayGate Version / Image Tag
+      placeholder: e.g. v0.1.0, latest, or commit SHA
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Method
+      options:
+        - Docker Compose (pre-built GHCR image)
+        - Docker Compose (local build)
+        - Static Binary (Linux / macOS / Windows)
+        - Local Anvil Sandbox (docker-compose.test.yml)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Configure ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (redact secrets/keys!)
+      description: Paste any relevant container or server logs. Make sure APP_MASTER_KEY and API secrets are removed.
+      render: shell

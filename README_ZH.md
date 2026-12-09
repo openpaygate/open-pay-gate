@@ -56,7 +56,7 @@
 * **[易支付（EasyPay）接入指南（中文）](./docs/EASYPAY_ZH.md)** · [English](./docs/EASYPAY.md) — 独角数卡 / V2Board / XBoard 零改动对接配置
 * **[REST API 与 Webhook 文档](./docs/API.md)** — HMAC-SHA256 签名算法、下单/查单接口、SSE 推送、Webhook 验签与指数退避重试
 * **[零依赖 SDK 示例](./examples/)** — [Node.js](./examples/nodejs/index.mjs) · [Python](./examples/python/client.py) · [Go](./examples/go/main.go) · [PHP](./examples/php/client.php)
-* **[技术架构设计文档](./docs/architecture/OpenPayGate_项目立项与技术开发架构文档_v1.1.md)**
+* **[安全披露策略](./SECURITY.md)** · **[贡献指南](./CONTRIBUTING.md)** · **[更新日志](./CHANGELOG.md)** · **[技术架构设计文档](./docs/architecture/OpenPayGate_项目立项与技术开发架构文档_v1.1.md)**
 
 ---
 
@@ -67,6 +67,8 @@
 `docker-compose.test.yml` 内置了 **Foundry `anvil`** 本地真实 EVM 节点（`:8545`，Chain ID `8453`），启动时会自动将 [MockERC20.sol](./sandbox/src/MockERC20.sol) 注入到真实的 Base USDC / BSC USDT 合约地址并铸造 100 万测试币，同时启动可视化 Web 水龙头（`:8546`）：
 
 ```bash
+git clone https://github.com/openpaygate/openpaygate.git
+cd openpaygate
 docker compose -f docker-compose.test.yml up dev
 ```
 
@@ -84,6 +86,8 @@ docker compose -f docker-compose.test.yml up dev
 `docker-compose.yml` 默认直接拉取多架构预构建镜像（`1C1G VPS` 免编译），并内置可选的 Caddy 自动 HTTPS 模板：
 
 ```bash
+git clone https://github.com/openpaygate/openpaygate.git
+cd openpaygate
 cp .env.example .env
 # 1. 生成主密钥：docker compose run --rm openpaygate gen-key
 #    填入 .env 的 APP_MASTER_KEY，并设置 APP_BASE_URL（如 https://pay.yourdomain.com）
@@ -119,12 +123,47 @@ cp .env.example .env
 
 ---
 
-## 开源协议（AGPL-3.0）说明
+## 支持的公链与默认确认数
+
+OpenPayGate 开箱原生支持 **7 条公链（共 12 个稳定币合约）**，默认确认块数与防分叉回溯深度定义于 [internal/chain/registry.go](./internal/chain/registry.go)：
+
+| 公链 | 代币标准 | 支持稳定币 | 默认确认数 | Reorg 回溯深度 |
+| :--- | :--- | :--- | :---: | :---: |
+| **Tron** | TRC-20 | `USDT` | 19 块 | 20 块 |
+| **Solana** | SPL | `USDC`, `USDT` | 32 块（finalized） | 64 块 |
+| **BNB Smart Chain** | BEP-20 (`56`) | `USDT`, `USDC` | 15 块 | 20 块 |
+| **Base** | ERC-20 (`8453`) | `USDC` | 20 块 | 25 块 |
+| **Ethereum** | ERC-20 (`1`) | `USDT`, `USDC` | 20 块 | 25 块 |
+| **Polygon PoS** | ERC-20 (`137`) | `USDC`, `USDT0` (`USDT`) | 64 块 | 128 块 |
+| **Arbitrum One** | ERC-20 (`42161`) | `USDC`, `USDT0` (`USDT`) | 20 块 | 25 块 |
+
+---
+
+## 真实收款场景高频问答
+
+* **客户从 Binance / OKX 交易所提币被扣了 1 USDT 手续费，实到金额少了一点怎么办？**
+  托管收银台会在显眼位置提示付款人**务必保证实际到账金额与页面金额（含小数尾数）完全一致**，建议优先使用自托管钱包直连转账，或从交易所提币时手动加上提币手续费。即便客户仍少转了手续费，该笔链上入账也会被系统完整捕获到后台「**孤儿交易台账**」中，管理员核对链上哈希后可一键绑定到原订单并补发回调。
+* **如果某些钱包或交易所不支持 4 位小数精度怎么办？**
+  金额指纹默认分配 4 位小数尾数（`0.0001`–`0.9999`），主流钱包（MetaMask、OKX Wallet、TronLink、Trust Wallet、Phantom）及主流交易所提币均支持。若发生截断导致金额不完全匹配，入账同样不会丢失，会自动进入孤儿交易台账供一键补单。
+
+---
+
+## 公开路线图（Roadmap）
+
+* **`v0.1.x`（当前版本）**：7 条链 / 12 种稳定币合约、纯 Go 单二进制 + SQLite WAL、防分叉回滚、孤儿补单、原生兼容易支付、Foundry Anvil 本地沙盒。
+* **`v0.2`（规划中）**：支持 PostgreSQL 16+ 与 Redis 存储后端（高并发/多租户 SaaS 模式）、OpenAPI 3.1（`openapi.yaml`）规范文件、Prometheus 监控指标。
+* **`v0.3`（规划中）**：官方 WooCommerce / WHMCS 插件、多币种财务对账报表、更多 L2 与稳定币网络支持。
+
+---
+
+## 开源协议（AGPL-3.0）与商业授权
 
 本项目采用 **AGPL-3.0** 协议开源，详见 [LICENSE](./LICENSE)。
 
 * **商业网站/SaaS/机器人通过 REST API、Webhook 或易支付协议接入 OpenPayGate，需要开源我自己的业务代码吗？**
   **不需要。** 通过 HTTP API 调用或接收 Webhook 不构成衍生作品，不触发 AGPL 传染。只有当你修改并分发/对外托管 OpenPayGate 服务端程序本身时，才需要遵循 AGPL-3.0 开源你的修改。
+* **商业授权与企业级支持**：
+  如需去除 AGPL-3.0 限制进行闭源二次开发/白标嵌入，或需要企业级定制部署与技术支持，欢迎前往 [GitHub Discussions](https://github.com/openpaygate/openpaygate/discussions) 联系我们。
 
 ## 免责声明
 

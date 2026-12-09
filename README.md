@@ -53,10 +53,10 @@ Funds go **directly from the customer's wallet to your own wallet address**. Ope
 ## Documentation
 
 * **[REST API & Webhook Reference](./docs/API.md)** — HMAC-SHA256 signing, order endpoints, SSE events, Webhook verification & retry policy
-* **[EasyPay Integration Guide](./docs/EASYPAY.md)** — Drop-in setup for Dujiaoka (独角数卡), V2Board, XBoard, etc.
+* **[EasyPay Integration Guide](./docs/EASYPAY.md)** — Drop-in setup for Dujiaoka, V2Board, XBoard, etc.
 * **[Production Deployment & Ops](./docs/DEPLOYMENT.md)** — Pre-built Docker images, Caddy/Nginx HTTPS + SSE config, RPC rate-limit tips, SQLite WAL backup
 * **[Zero-Dependency SDK Examples](./examples/)** — [Node.js](./examples/nodejs/index.mjs) · [Python](./examples/python/client.py) · [Go](./examples/go/main.go) · [PHP](./examples/php/client.php)
-* **[Architecture Design Docs (ZH)](./docs/architecture/OpenPayGate_项目立项与技术开发架构文档_v1.1.md)**
+* **[Security Policy](./SECURITY.md)** · **[Contributing Guide](./CONTRIBUTING.md)** · **[Changelog](./CHANGELOG.md)**
 
 ---
 
@@ -67,6 +67,8 @@ Want to experience the full **Order → Real ERC-20 Transfer (Web Faucet or Meta
 `docker-compose.test.yml` spins up a **real local EVM node via Foundry `anvil`** (`:8545`, Chain ID `8453`), automatically injects [MockERC20.sol](./sandbox/src/MockERC20.sol) at the real mainnet Base USDC / BSC USDT contract addresses, and launches a visual Web Faucet (`:8546`):
 
 ```bash
+git clone https://github.com/openpaygate/openpaygate.git
+cd openpaygate
 docker compose -f docker-compose.test.yml up dev
 ```
 
@@ -84,6 +86,8 @@ docker compose -f docker-compose.test.yml up dev
 `docker-compose.yml` uses the pre-built multi-arch image by default (safe on `1C1G VPS` with zero on-server compilation) and includes an optional automatic HTTPS Caddy profile:
 
 ```bash
+git clone https://github.com/openpaygate/openpaygate.git
+cd openpaygate
 cp .env.example .env
 # 1. Generate APP_MASTER_KEY: docker compose run --rm openpaygate gen-key
 #    Paste it into .env and set APP_BASE_URL (e.g. https://pay.yourdomain.com)
@@ -197,12 +201,47 @@ cp .env.example .env
 
 ---
 
-## License & AGPL-3.0 FAQ
+## Supported Chains & Default Confirmations
+
+OpenPayGate natively supports **7 blockchains (12 stablecoin contracts)** out of the box. Confirmations and reorg lookback windows are defined in [internal/chain/registry.go](./internal/chain/registry.go):
+
+| Chain | Standard | Supported Stablecoins | Default Confirmations | Reorg Lookback |
+| :--- | :--- | :--- | :---: | :---: |
+| **Tron** | TRC-20 | `USDT` | 19 blocks | 20 blocks |
+| **Solana** | SPL | `USDC`, `USDT` | 32 blocks (finalized) | 64 blocks |
+| **BNB Smart Chain** | BEP-20 (`56`) | `USDT`, `USDC` | 15 blocks | 20 blocks |
+| **Base** | ERC-20 (`8453`) | `USDC` | 20 blocks | 25 blocks |
+| **Ethereum** | ERC-20 (`1`) | `USDT`, `USDC` | 20 blocks | 25 blocks |
+| **Polygon PoS** | ERC-20 (`137`) | `USDC`, `USDT0` (`USDT`) | 64 blocks | 128 blocks |
+| **Arbitrum One** | ERC-20 (`42161`) | `USDC`, `USDT0` (`USDT`) | 20 blocks | 25 blocks |
+
+---
+
+## Real-World Payment FAQ
+
+* **What if a customer withdraws from an exchange (Binance / OKX) and the withdrawal fee reduces the received amount?**
+  The hosted checkout prominently reminds payers that the **exact net arrival amount** must match the displayed fingerprint (including decimal digits) and recommends paying from a self-custody wallet or adding the exchange withdrawal fee on top. If a short-paid transfer still arrives, OpenPayGate captures it in the **Orphan Transaction Ledger** inside `/admin`, where you can verify the on-chain tx and bind it to the order in one click.
+* **What if a wallet or exchange truncates decimal precision?**
+  Amount fingerprints default to 4 decimal places (`0.0001`–`0.9999`), which is supported by major wallets (MetaMask, OKX Wallet, TronLink, Trust Wallet, Phantom) and exchange withdrawals on Tron/BSC/Base/Solana. Any rounded or unmatched transfer is never lost — it lands in the Orphan Ledger for 1-click manual reconciliation.
+
+---
+
+## Roadmap
+
+* **`v0.1.x` (Current)**: 7 chains / 12 stablecoins, pure-Go single binary + SQLite WAL, Reorg guard, Orphan Ledger, EasyPay compatibility, Foundry Anvil sandbox.
+* **`v0.2` (Planned)**: PostgreSQL 16+ & Redis storage backend for horizontal scaling / SaaS multi-tenant mode, OpenAPI 3.1 (`openapi.yaml`) specification, Prometheus metrics endpoint.
+* **`v0.3` (Planned)**: Official WooCommerce & WHMCS plugins, multi-currency invoice reporting, additional L2 / stablecoin networks.
+
+---
+
+## License, AGPL-3.0 FAQ & Commercial Licensing
 
 OpenPayGate is licensed under **AGPL-3.0** — see [LICENSE](./LICENSE).
 
 * **Does integrating OpenPayGate via REST API, Webhook, or EasyPay trigger AGPL?**
   **No.** Calling OpenPayGate over HTTP APIs or receiving Webhooks from your proprietary e-commerce site, SaaS app, or bot does **not** require you to open-source your own application. AGPL-3.0 only applies if you modify and distribute/host the OpenPayGate server software itself.
+* **Need a Commercial License or Enterprise Support?**
+  If you want to embed, white-label, or modify OpenPayGate in a proprietary offering without AGPL-3.0 obligations — or need dedicated integration support — please reach out via [GitHub Discussions](https://github.com/openpaygate/openpaygate/discussions).
 
 ## Disclaimer
 

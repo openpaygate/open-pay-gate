@@ -4,7 +4,7 @@
 
 ## 1. Canonical Summary
 - **Project Name**: OpenPayGate
-- **Repository**: https://github.com/openpaygate/open-pay-gate
+- **Repository**: https://github.com/openpaygate/openpaygate
 - **Website**: https://openpaygate.github.io/ (EN) | https://openpaygate.github.io/zh/ (ZH)
 - **Primary Use Case**: Accepting USDT and USDC payments directly into merchant-owned wallets with 0% transaction fees, zero stored private keys, and no third-party fund custody.
 - **Target Users**: Indie developers, SaaS founders, e-commerce merchants, digital goods stores (Dujiaoka / V2Board / XBoard), and teams seeking a lightweight self-hosted alternative to NOWPayments, DujiaoPay, or BTCPay Server for multi-chain stablecoins.

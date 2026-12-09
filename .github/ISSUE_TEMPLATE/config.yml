@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Disclosure)
+    url: https://github.com/openpaygate/openpaygate/security/advisories/new
+    about: Privately report security vulnerabilities to the maintainers.
+  - name: Questions, Commercial Licensing & Discussions
+    url: https://github.com/openpaygate/openpaygate/discussions
+    about: Ask deployment questions, share integrations, or inquire about commercial licensing & enterprise support.
