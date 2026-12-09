@@ -14,6 +14,7 @@ import {
   IconSun,
   IconWallet,
 } from './icons';
+import { DemoCheckoutPanel } from './DemoComponents';
 
 export type CheckoutChannel = {
   chain: string;
@@ -211,10 +212,12 @@ export default function CheckoutPage({
   token,
   theme,
   onToggleTheme,
+  demoMode = false,
 }: {
   token: string;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  demoMode?: boolean;
 }) {
   const [lang, setLang] = useState<Lang>(() => (navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'));
   const [payMode, setPayMode] = useState<PayMode>('transfer');
@@ -871,6 +874,14 @@ export default function CheckoutPage({
             )}
           </div>
         </div>
+
+        {demoMode && (
+          <DemoCheckoutPanel
+            orderId={state.order_id}
+            checkoutToken={token}
+            orderStatus={state.status}
+          />
+        )}
 
         <div className="checkout-footer">
           <IconLogo size={16} />

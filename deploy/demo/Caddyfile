@@ -1,0 +1,14 @@
+{$DEMO_DOMAIN::80} {
+    @metrics path /metrics
+    respond @metrics 403
+
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    # Disable buffering so Checkout SSE state updates stream immediately
+    reverse_proxy openpaygate:8080 {
+        flush_interval -1
+    }
+}
