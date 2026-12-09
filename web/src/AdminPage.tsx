@@ -332,9 +332,11 @@ function statusBadgeClass(status: string): string {
 export default function AdminPage({
   theme,
   onToggleTheme,
+  demoMode = false,
 }: {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  demoMode?: boolean;
 }) {
   const [lang, setLang] = useState<Lang>(() => {
     const saved = localStorage.getItem('opg_admin_lang');
@@ -353,7 +355,11 @@ export default function AdminPage({
   const [authed, setAuthed] = useState(false);
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [usingExampleKey, setUsingExampleKey] = useState(false);
-  const [page, setPage] = useState<NavPage>('overview');
+  const [page, setPage] = useState<NavPage>(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    const valid: NavPage[] = ['overview', 'projects', 'wallets', 'chains', 'orders', 'orphans', 'webhooks', 'settings', 'security'];
+    return tab && valid.includes(tab as NavPage) ? (tab as NavPage) : 'overview';
+  });
   const [modal, setModal] = useState<ModalKind>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -621,6 +627,16 @@ export default function AdminPage({
     }
     setTotpCode('');
     setTotpRequired(false);
+    await loadDashboard();
+  };
+
+  const doDemoLogin = async () => {
+    setAuthErr('');
+    const res = await safeFetchJSON('/api/demo/admin-login', { method: 'POST' });
+    if (!res.ok) {
+      setAuthErr(res.data.error || 'Demo login failed');
+      return;
+    }
     await loadDashboard();
   };
 
@@ -1315,6 +1331,16 @@ export default function AdminPage({
             >
               {needSetup ? t.setupBtn : t.loginBtn}
             </button>
+
+            {demoMode && (
+              <button
+                className="btn btn-ghost btn-lg"
+                style={{ width: '100%', borderColor: 'var(--primary)', color: 'var(--primary)' }}
+                onClick={doDemoLogin}
+              >
+                {lang === 'zh' ? '🛡️ 一键免密进入只读演示后台' : '🛡️ One-Click Read-Only Demo Login'}
+              </button>
+            )}
           </div>
 
           <div style={{ marginTop: 22, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 12, color: 'var(--muted)' }}>

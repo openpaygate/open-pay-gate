@@ -21,6 +21,7 @@ import (
 
 	"github.com/openpaygate/openpaygate/internal/api"
 	"github.com/openpaygate/openpaygate/internal/api/admin"
+	"github.com/openpaygate/openpaygate/internal/api/demo"
 	"github.com/openpaygate/openpaygate/internal/api/easypay"
 	v1 "github.com/openpaygate/openpaygate/internal/api/v1"
 	"github.com/openpaygate/openpaygate/internal/chain"
@@ -218,6 +219,12 @@ func runServe() error {
 	if err := seedSystemSettingsIfEmpty(ctx, st, cfg); err != nil {
 		return fmt.Errorf("seed system settings: %w", err)
 	}
+	if cfg.DemoMode {
+		if err := demo.SeedDemoData(ctx, st, cfg.MasterKey, cfg.AppBaseURL); err != nil {
+			return fmt.Errorf("seed demo data: %w", err)
+		}
+		logger.Info("DEMO_MODE enabled: seeded demo admin, project, and Anvil watch-only wallets", "faucet_url", cfg.DemoFaucetURL, "reset_hours", cfg.DemoResetHours)
+	}
 	if err := admin.SyncChainRegistry(ctx, st); err != nil {
 		return fmt.Errorf("sync chain registry: %w", err)
 	}
@@ -292,14 +299,37 @@ func runServe() error {
 		}
 		scanMgr.ReloadChain(chainID, sc)
 	})
+	var demoHandler *demo.Handler
+	if cfg.DemoMode {
+		demoHandler = demo.NewHandler(demo.Options{
+			Store:                   st,
+			Orders:                  orderSvc,
+			MasterKey:               cfg.MasterKey,
+			AppBaseURL:              cfg.AppBaseURL,
+			DBDriver:                cfg.DBDriver,
+			FaucetURL:               cfg.DemoFaucetURL,
+			ResetHours:              cfg.DemoResetHours,
+			RateLimitRPM:            cfg.DemoRateLimitRPM,
+			CookieSecure:            cfg.SessionCookieSecure,
+			WebhookReceiverEnabled:  cfg.DemoWebhookReceiverEnabled,
+			DemoActionRateLimitFunc: api.RateLimitByIP(cfg.DemoRateLimitRPM),
+		})
+		if cfg.DemoWebhookReceiverEnabled {
+			whDispatcher.SetDemoInternalReceiver(demoHandler.MockWebhookURL(), demoHandler.HandleInternalWebhook)
+		}
+	}
+
 	router := api.NewRouter(api.RouterDeps{
-		Store:        st,
-		V1Handler:    v1Handler,
-		EasyPay:      easypay.NewHandler(st, orderSvc, cfg.MasterKey, cfg.AppBaseURL),
-		Admin:        adminHandler,
-		FrontendFS:   web.DistFS(),
-		TrustedProxy: cfg.TrustedProxy,
-		MetricsToken: cfg.MetricsToken,
+		Store:            st,
+		V1Handler:        v1Handler,
+		EasyPay:          easypay.NewHandler(st, orderSvc, cfg.MasterKey, cfg.AppBaseURL),
+		Admin:            adminHandler,
+		Demo:             demoHandler,
+		DemoMode:         cfg.DemoMode,
+		DemoRateLimitRPM: cfg.DemoRateLimitRPM,
+		FrontendFS:       web.DistFS(),
+		TrustedProxy:     cfg.TrustedProxy,
+		MetricsToken:     cfg.MetricsToken,
 	})
 
 	srv := &http.Server{

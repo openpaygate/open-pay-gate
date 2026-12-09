@@ -35,9 +35,14 @@ type Config struct {
 	SessionCookieSecure bool
 	TrustedProxy        bool
 	MetricsToken        string
-	TelegramBotToken    string
-	TelegramChatID      string
-	LogLevel            string
+	TelegramBotToken           string
+	TelegramChatID             string
+	LogLevel                   string
+	DemoMode                   bool
+	DemoFaucetURL              string
+	DemoResetHours             int
+	DemoRateLimitRPM           int
+	DemoWebhookReceiverEnabled bool
 }
 
 func Load() (*Config, error) {
@@ -76,6 +81,19 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	demoResetHours := 6
+	if raw := strings.TrimSpace(os.Getenv("DEMO_RESET_HOURS")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			demoResetHours = v
+		}
+	}
+	demoRateLimitRPM := 10
+	if raw := strings.TrimSpace(os.Getenv("DEMO_RATE_LIMIT_RPM")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			demoRateLimitRPM = v
+		}
+	}
+
 	return &Config{
 		DeploymentMode:      mode,
 		HTTPAddr:            getEnvDefault("HTTP_ADDR", ":8080"),
@@ -98,9 +116,14 @@ func Load() (*Config, error) {
 		SessionCookieSecure: !strings.EqualFold(os.Getenv("SESSION_COOKIE_SECURE"), "false"),
 		TrustedProxy:        strings.EqualFold(os.Getenv("TRUSTED_PROXY"), "true"),
 		MetricsToken:        strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
-		TelegramBotToken:    strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
-		TelegramChatID:      strings.TrimSpace(os.Getenv("TELEGRAM_CHAT_ID")),
-		LogLevel:            getEnvDefault("LOG_LEVEL", "info"),
+		TelegramBotToken:           strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
+		TelegramChatID:             strings.TrimSpace(os.Getenv("TELEGRAM_CHAT_ID")),
+		LogLevel:                   getEnvDefault("LOG_LEVEL", "info"),
+		DemoMode:                   strings.EqualFold(os.Getenv("DEMO_MODE"), "true"),
+		DemoFaucetURL:              strings.TrimRight(getEnvDefault("DEMO_FAUCET_URL", "http://faucet:8546"), "/"),
+		DemoResetHours:             demoResetHours,
+		DemoRateLimitRPM:           demoRateLimitRPM,
+		DemoWebhookReceiverEnabled: !strings.EqualFold(os.Getenv("DEMO_WEBHOOK_RECEIVER_ENABLED"), "false"),
 	}, nil
 }
 

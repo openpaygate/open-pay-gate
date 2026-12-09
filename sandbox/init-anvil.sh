@@ -32,8 +32,8 @@ fi
 
 echo "[sandbox-init] Compiling MockERC20.sol with forge..."
 cd /sandbox
-forge build --root /sandbox
-BYTECODE="$(forge inspect --root /sandbox MockERC20 deployedBytecode)"
+forge build --root /sandbox --out /tmp/forge-out --cache-path /tmp/forge-cache
+BYTECODE="$(forge inspect --root /sandbox --out /tmp/forge-out --cache-path /tmp/forge-cache MockERC20 deployedBytecode)"
 
 inject_token() {
   ADDR="$1"

@@ -20,14 +20,21 @@ import (
 	"github.com/openpaygate/openpaygate/internal/metrics"
 )
 
+type DemoRouter interface {
+	Routes() chi.Router
+}
+
 type RouterDeps struct {
-	Store        domain.Store
-	V1Handler    *v1.Handler
-	EasyPay      *easypay.Handler
-	Admin        *admin.Handler
-	FrontendFS   fs.FS // optional embedded Vite SPA dist/
-	TrustedProxy bool
-	MetricsToken string
+	Store            domain.Store
+	V1Handler        *v1.Handler
+	EasyPay          *easypay.Handler
+	Admin            *admin.Handler
+	Demo             DemoRouter
+	DemoMode         bool
+	DemoRateLimitRPM int
+	FrontendFS       fs.FS // optional embedded Vite SPA dist/
+	TrustedProxy     bool
+	MetricsToken     string
 }
 
 func NewRouter(deps RouterDeps) http.Handler {
@@ -74,9 +81,13 @@ func NewRouter(deps RouterDeps) http.Handler {
 	}
 	if deps.Admin != nil {
 		loginLimiter := RateLimitByIP(15)
+		demoBindLimiter := RateLimitByIP(deps.DemoRateLimitRPM)
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Timeout(60 * time.Second))
 			r.Use(RateLimitByIP(120))
+			if deps.DemoMode {
+				r.Use(DemoReadOnlyMiddleware(demoBindLimiter))
+			}
 			r.Use(func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/admin/api/login" || r.URL.Path == "/admin/api/setup" {
@@ -87,6 +98,18 @@ func NewRouter(deps RouterDeps) http.Handler {
 				})
 			})
 			r.Mount("/admin/api", deps.Admin.Routes())
+		})
+	}
+
+	if deps.DemoMode && deps.Demo != nil {
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.Timeout(60 * time.Second))
+			r.Use(RateLimitByIP(120))
+			r.Mount("/api/demo", deps.Demo.Routes())
+		})
+	} else {
+		r.Get("/api/demo/runtime", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"demo_mode": false})
 		})
 	}
 
@@ -120,6 +143,42 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// DemoReadOnlyMiddleware enforces strict read-only isolation on /admin/api/* when DEMO_MODE=true,
+// while permitting logout and rate-limited orphan 1-click bind (/admin/api/transactions/{id}/bind).
+func DemoReadOnlyMiddleware(bindRateLimiter func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			if r.Method == http.MethodPost && r.URL.Path == "/admin/api/logout" {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			if r.Method == http.MethodPost &&
+				strings.HasPrefix(r.URL.Path, "/admin/api/transactions/") &&
+				strings.HasSuffix(r.URL.Path, "/bind") {
+				if bindRateLimiter != nil {
+					bindRateLimiter(next).ServeHTTP(w, r)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"code":    "DEMO_READ_ONLY",
+				"error":   "Read-only in Live Demo. Deploy your own instance in 3 minutes with Docker.",
+				"message": "Read-only in Live Demo. Deploy your own instance in 3 minutes with Docker.",
+			})
+		})
+	}
 }
 
 func metricsAuthMiddleware(store domain.Store, token string) func(http.Handler) http.Handler {

@@ -34,6 +34,23 @@ type Dispatcher struct {
 	skipURLValidation bool // test-only hook for httptest.NewServer loopback targets
 	pollInterval      time.Duration
 	nudgeCh           chan struct{}
+
+	demoInternalURL      string
+	demoInternalReceiver func(req *http.Request) (int, []byte)
+}
+
+// SetDemoInternalReceiver routes webhook deliveries targeting exactURL (or exactURL?...)
+// directly to an in-process receiver in DEMO_MODE without weakening SSRF protection for any other host.
+func (d *Dispatcher) SetDemoInternalReceiver(exactURL string, fn func(req *http.Request) (int, []byte)) {
+	d.demoInternalURL = strings.TrimSpace(exactURL)
+	d.demoInternalReceiver = fn
+}
+
+func (d *Dispatcher) isDemoInternalTarget(rawURL string) bool {
+	if d.demoInternalURL == "" || d.demoInternalReceiver == nil {
+		return false
+	}
+	return rawURL == d.demoInternalURL || strings.HasPrefix(rawURL, d.demoInternalURL+"?")
 }
 
 func NewDispatcher(store domain.Store, masterKey []byte, allowHTTP bool) *Dispatcher {
@@ -90,7 +107,7 @@ func (d *Dispatcher) deliverOne(ctx context.Context, item *domain.WebhookDeliver
 	item.AttemptCount++
 	item.LockedUntil = nil
 
-	if !d.skipURLValidation {
+	if !d.skipURLValidation && !d.isDemoInternalTarget(item.TargetURL) {
 		if err := security.ValidateWebhookURL(item.TargetURL, d.allowHTTP); err != nil {
 			d.markFailure(ctx, item, 0, fmt.Sprintf("ssrf blocked: %v", err), now)
 			return
@@ -136,14 +153,18 @@ func (d *Dispatcher) deliverOne(ctx context.Context, item *domain.WebhookDeliver
 		req.Header.Set("X-Webhook-Signature", sig)
 	}
 
-	resp, err := d.client.Do(req)
-	if err != nil {
-		d.markFailure(ctx, item, 0, err.Error(), now)
-		return
+	var status int
+	if d.isDemoInternalTarget(item.TargetURL) {
+		status, _ = d.demoInternalReceiver(req)
+	} else {
+		resp, err := d.client.Do(req)
+		if err != nil {
+			d.markFailure(ctx, item, 0, err.Error(), now)
+			return
+		}
+		defer resp.Body.Close()
+		status = resp.StatusCode
 	}
-	defer resp.Body.Close()
-
-	status := resp.StatusCode
 	item.LastHTTPStatus = &status
 	if status >= 200 && status < 300 {
 		item.Status = domain.WebhookStatusDelivered
@@ -215,16 +236,23 @@ func (d *Dispatcher) deliverEasyPay(ctx context.Context, item *domain.WebhookDel
 		d.markFailure(ctx, item, 0, err.Error(), now)
 		return
 	}
-	resp, err := d.client.Do(req)
-	if err != nil {
-		d.markFailure(ctx, item, 0, err.Error(), now)
-		return
+	var (
+		status    int
+		bodyBytes []byte
+	)
+	if d.isDemoInternalTarget(item.TargetURL) {
+		status, bodyBytes = d.demoInternalReceiver(req)
+	} else {
+		resp, err := d.client.Do(req)
+		if err != nil {
+			d.markFailure(ctx, item, 0, err.Error(), now)
+			return
+		}
+		defer resp.Body.Close()
+		bodyBytes, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+		status = resp.StatusCode
 	}
-	defer resp.Body.Close()
-
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	bodyText := strings.ToLower(strings.TrimSpace(string(bodyBytes)))
-	status := resp.StatusCode
 	item.LastHTTPStatus = &status
 
 	if status >= 200 && status < 300 && strings.Contains(bodyText, "success") {
