@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://demo-openpaygate.web3libs.cn.eu.org"><strong>Live Demo (30s)</strong></a> ·
   <a href="https://openpaygate.github.io/">Official Website</a> ·
   <a href="https://openpaygate.github.io/llms.txt">llms.txt</a> ·
   English | <a href="./README_ZH.md">简体中文</a>
@@ -61,6 +62,8 @@ Funds go **directly from the customer's wallet to your own wallet address**. Ope
 ---
 
 ## 3-Minute Local Sandbox (Powered by Foundry Anvil)
+
+> **Want to try it right now without Docker?** Open the hosted **[Live Demo Sandbox](https://demo-openpaygate.web3libs.cn.eu.org)** (zero-wallet, zero-login, real Foundry Anvil EVM node, live HMAC-SHA256 webhook verification; auto-resets every 6h).
 
 Want to experience the full **Order → Real ERC-20 Transfer (Web Faucet or MetaMask) → Real-time SSE Checkout → Real Reorg Guard → Webhook** loop locally without spending real crypto?
 

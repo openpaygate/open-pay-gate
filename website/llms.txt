@@ -19,6 +19,7 @@
 - Arbitrum: USDC, USDT0
 
 ## Key Pages & Documentation
+- [Live Interactive Sandbox Demo](https://demo-openpaygate.web3libs.cn.eu.org)
 - [Official Website (English)](https://openpaygate.github.io/)
 - [Official Website (简体中文)](https://openpaygate.github.io/zh/)
 - [Full Technical Specification for LLMs](https://openpaygate.github.io/llms-full.txt)

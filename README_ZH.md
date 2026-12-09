@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://demo-openpaygate.web3libs.cn.eu.org"><strong>在线体验 Live Demo</strong></a> ·
   <a href="https://openpaygate.github.io/zh/">官方网站</a> ·
   <a href="https://openpaygate.github.io/llms.txt">llms.txt</a> ·
   <a href="./README.md">English</a> | 简体中文
@@ -61,6 +62,8 @@
 ---
 
 ## 3 分钟本地沙盒体验（基于 Foundry Anvil 真实本地 EVM 链）
+
+> **不想在本地启动 Docker？** 直接访问官方 **[在线 Live Demo 沙盒](https://demo-openpaygate.web3libs.cn.eu.org)**（免钱包、免登录、内置真实 Foundry Anvil 私有链与 Webhook 实时验签，每 6 小时自动重置）。
 
 想在本地零成本完整体验 **下单 → 真实 ERC-20 转账（水龙头或 MetaMask 钱包直连）→ 收银台 SSE 实时跳绿 → 真 Reorg 回滚 → Webhook 回调**？
 

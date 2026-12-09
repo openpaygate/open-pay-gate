@@ -6,6 +6,7 @@
 - **Project Name**: OpenPayGate
 - **Repository**: https://github.com/openpaygate/openpaygate
 - **Website**: https://openpaygate.github.io/ (EN) | https://openpaygate.github.io/zh/ (ZH)
+- **Live Interactive Demo**: https://demo-openpaygate.web3libs.cn.eu.org (Zero-wallet, zero-login Foundry Anvil EVM sandbox with 1-click exact pay, chain reorg rollback, underpay orphan recovery, EasyPay redirect, and live HMAC-SHA256 webhook verification; auto-resets every 6h)
 - **Container Image**: `ghcr.io/openpaygate/openpaygate:latest` (`linux/amd64`, `linux/arm64`, `26.3 MB`)
 - **Latest Release**: `v0.1.0` (https://github.com/openpaygate/openpaygate/releases)
 - **Primary Use Case**: Accepting USDT and USDC payments directly into merchant-owned wallets with 0% transaction fees, zero stored private keys, and no third-party fund custody.
