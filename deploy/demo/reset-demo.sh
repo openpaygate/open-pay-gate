@@ -10,6 +10,7 @@ if [ ! -f "${COMPOSE_FILE}" ]; then
 fi
 
 echo "[$(date -Is)] Resetting OpenPayGate Live Demo (${COMPOSE_FILE})..."
+docker compose -f "${COMPOSE_FILE}" pull -q || true
 docker compose -f "${COMPOSE_FILE}" stop openpaygate faucet anvil
 docker compose -f "${COMPOSE_FILE}" rm -f openpaygate faucet anvil anvil-init
 docker volume rm -f openpaygate-demo_demo_data || true

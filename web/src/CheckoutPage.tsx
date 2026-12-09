@@ -213,13 +213,32 @@ export default function CheckoutPage({
   theme,
   onToggleTheme,
   demoMode = false,
+  lang: controlledLang,
+  onToggleLang,
 }: {
   token: string;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   demoMode?: boolean;
+  lang?: Lang;
+  onToggleLang?: () => void;
 }) {
-  const [lang, setLang] = useState<Lang>(() => (navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'));
+  const [internalLang, setInternalLang] = useState<Lang>(() => {
+    const saved = localStorage.getItem('opg_lang') || localStorage.getItem('opg_admin_lang');
+    if (saved === 'zh' || saved === 'en') return saved;
+    return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  });
+  const lang: Lang = controlledLang ?? internalLang;
+  const toggleLang = () => {
+    if (onToggleLang) {
+      onToggleLang();
+      return;
+    }
+    const next: Lang = lang === 'zh' ? 'en' : 'zh';
+    setInternalLang(next);
+    localStorage.setItem('opg_lang', next);
+    localStorage.setItem('opg_admin_lang', next);
+  };
   const [payMode, setPayMode] = useState<PayMode>('transfer');
   const [state, setState] = useState<CheckoutState | null>(null);
   const [localRemaining, setLocalRemaining] = useState<number>(0);
@@ -473,7 +492,7 @@ export default function CheckoutPage({
               )}
               <button
                 className="btn btn-ghost btn-sm"
-                onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+                onClick={toggleLang}
                 style={{ padding: '0 8px' }}
               >
                 {lang === 'zh' ? 'EN' : '中文'}
@@ -880,6 +899,7 @@ export default function CheckoutPage({
             orderId={state.order_id}
             checkoutToken={token}
             orderStatus={state.status}
+            lang={lang}
           />
         )}
 
