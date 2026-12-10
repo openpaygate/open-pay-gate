@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { CheckoutSkeleton, CollapsibleSection } from './lib/ui';
 import { CountdownText, copyToClipboard, safeHttpUrl } from './lib/utils';
 import {
   ChainDot,
@@ -11,9 +12,11 @@ import {
   IconLogo,
   IconMoon,
   IconQr,
+  IconRefresh,
   IconShield,
   IconSun,
   IconWallet,
+  IconWifiOff,
 } from './icons';
 
 const DemoCheckoutPanel = lazy(() =>
@@ -104,6 +107,20 @@ const I18N = {
     returnMerchant: '返回商户网站',
     expiredTitle: '订单已超时关闭',
     expiredHint: '若您在超时前已发出转账，系统宽限期仍会自动记录该笔入账，请联系商户核销。',
+    cancelledTitle: '订单已取消',
+    cancelledHint: '该订单已被商户或系统关闭，请勿向旧地址转账。如需购买请返回商户重新下单。',
+    overpaidNote: '实付高于应付金额，订单已自动完成',
+    underpaidTitle: '收到部分入账（金额不足）',
+    underpaidHint: '系统已记录该笔入账，因低于应付金额未能自动放行，请联系商户在后台核销处理。',
+    exactTailHint: '请转入上方精确小数金额，系统凭小数尾数自动识别订单',
+    exchangeToggle: '从交易所提币？查看手续费与防转错须知',
+    contractSummaryPrefix: '防转错核验 · 合约尾号',
+    walletDetected: '已检测',
+    lastUsed: '上次使用',
+    connPolling: '连接波动，已切换每 4 秒自动同步...',
+    connOffline: '网络连接中断，无法获取最新状态',
+    retryBtn: '立即重试',
+    switchingNet: '正在分配收款地址...',
     trustFooter: '100% 非托管 · 资金直达商户钱包 · Powered by OpenPayGate',
   },
   en: {
@@ -148,9 +165,36 @@ const I18N = {
     returnMerchant: 'Return to Merchant',
     expiredTitle: 'Order Expired',
     expiredHint: 'If you already sent funds, our grace-period guard still records it. Contact the merchant.',
+    cancelledTitle: 'Order Cancelled',
+    cancelledHint: 'This order has been closed. Please do not transfer funds to the previous address.',
+    overpaidNote: 'Paid amount exceeded expected amount; order finalized',
+    underpaidTitle: 'Partial Payment Received',
+    underpaidHint: 'Your transfer was recorded, but the amount is below the expected total. Please contact the merchant to reconcile.',
+    exactTailHint: 'Send the exact decimal amount — the trailing digits identify your order',
+    exchangeToggle: 'Withdrawing from an exchange? Fee & asset tips',
+    contractSummaryPrefix: 'Verify contract ending in',
+    walletDetected: 'Detected',
+    lastUsed: 'Last used',
+    connPolling: 'Live stream unstable — syncing every 4s...',
+    connOffline: 'Connection lost. Unable to fetch latest status.',
+    retryBtn: 'Retry',
+    switchingNet: 'Assigning deposit address...',
     trustFooter: '100% Non-Custodial · Direct to Merchant Wallet · OpenPayGate',
   },
 };
+
+function renderAmountWithTail(amountStr: string) {
+  const dotIdx = amountStr.indexOf('.');
+  if (dotIdx === -1) return <span>{amountStr}</span>;
+  const intPart = amountStr.slice(0, dotIdx + 1);
+  const fracPart = amountStr.slice(dotIdx + 1);
+  return (
+    <span>
+      {intPart}
+      <span className="amount-tail-highlight">{fracPart}</span>
+    </span>
+  );
+}
 
 function decimalToRawBigInt(amountStr: string, decimals: number): bigint {
   const clean = amountStr.trim();
@@ -252,7 +296,15 @@ export default function CheckoutPage({
   const [walletTxHash, setWalletTxHash] = useState('');
   const [walletErr, setWalletErr] = useState('');
   const [autoSelected, setAutoSelected] = useState(false);
+  const [connMode, setConnMode] = useState<'live' | 'polling' | 'offline'>('live');
+  const [selectingChannel, setSelectingChannel] = useState(false);
+  const [optimisticChannel, setOptimisticChannel] = useState<{ chain: string; asset: string } | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [lastUsedChannel, setLastUsedChannel] = useState<string>(() => localStorage.getItem('opg_last_channel') || '');
   const terminalRef = useRef(false);
+
+  const hasEVMWallet = typeof window !== 'undefined' && Boolean((window as any).ethereum);
+  const hasTronWallet = typeof window !== 'undefined' && Boolean((window as any).tronWeb || (window as any).tronLink);
 
   const t = I18N[lang];
 
@@ -266,6 +318,7 @@ export default function CheckoutPage({
 
     const applyState = (next: CheckoutState) => {
       setState(next);
+      setError('');
       if (isTerminalStatus(next.status)) {
         terminalRef.current = true;
         es?.close();
@@ -282,15 +335,22 @@ export default function CheckoutPage({
         const res = await fetch(`/v1/checkout/${token}/state`);
         if (!res.ok) throw new Error('Order not found');
         applyState((await res.json()) as CheckoutState);
+        setConnMode((cur) => (cur === 'offline' ? 'polling' : cur));
       } catch (e: any) {
+        if (!terminalRef.current) {
+          setConnMode('offline');
+        }
         setError(e.message || 'Failed to load checkout');
       }
     };
 
     if (typeof EventSource !== 'undefined') {
+      setConnMode('live');
       es = new EventSource(`/v1/checkout/${token}/events`);
+      es.onopen = () => setConnMode('live');
       es.onmessage = (ev) => {
         try {
+          setConnMode('live');
           applyState(JSON.parse(ev.data) as CheckoutState);
         } catch {
           // ignore
@@ -300,11 +360,13 @@ export default function CheckoutPage({
         es?.close();
         // Never start fallback polling after the order has already reached a terminal state.
         if (!terminalRef.current && !pollTimer) {
+          setConnMode('polling');
           fetchState();
           pollTimer = window.setInterval(fetchState, 4000);
         }
       };
     } else {
+      setConnMode('polling');
       fetchState();
       pollTimer = window.setInterval(fetchState, 4000);
     }
@@ -313,7 +375,7 @@ export default function CheckoutPage({
       es?.close();
       if (pollTimer) window.clearInterval(pollTimer);
     };
-  }, [token]);
+  }, [token, reloadNonce]);
 
   const copyText = (key: string, val: string) => {
     void copyToClipboard(val);
@@ -325,17 +387,29 @@ export default function CheckoutPage({
     setError('');
     setWalletErr('');
     setWalletTxHash('');
-    const res = await fetch(`/v1/checkout/${token}/select`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chain, asset }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || 'Failed to select network');
-      return;
+    setOptimisticChannel({ chain, asset });
+    setSelectingChannel(true);
+    try {
+      const res = await fetch(`/v1/checkout/${token}/select`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chain, asset }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to select network');
+        return;
+      }
+      setState(data);
+      const key = `${chain}:${asset}`;
+      setLastUsedChannel(key);
+      localStorage.setItem('opg_last_channel', key);
+    } catch (e: any) {
+      setError(e?.message || 'Network error while switching channel');
+    } finally {
+      setOptimisticChannel(null);
+      setSelectingChannel(false);
     }
-    setState(data);
   };
 
   useEffect(() => {
@@ -435,9 +509,21 @@ export default function CheckoutPage({
     return (
       <div className="checkout-canvas">
         <div className="checkout-shell">
-          <div className="checkout-card" style={{ padding: 28, textAlign: 'center' }}>
-            <h3 style={{ margin: '0 0 8px' }}>Checkout Error</h3>
+          <div className="checkout-card" style={{ padding: 28, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <div style={{ width: 42, height: 42, borderRadius: 12, background: 'var(--danger-soft)', color: 'var(--danger)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <IconAlert size={20} />
+            </div>
+            <h3 style={{ margin: 0 }}>Checkout Error</h3>
             <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>{error}</p>
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setError('');
+                setReloadNonce((n) => n + 1);
+              }}
+            >
+              <IconRefresh size={13} /> {t.retryBtn}
+            </button>
           </div>
         </div>
       </div>
@@ -445,25 +531,28 @@ export default function CheckoutPage({
   }
 
   if (!state) {
-    return (
-      <div className="checkout-canvas">
-        <div className="checkout-shell">
-          <div className="checkout-card" style={{ padding: 32, textAlign: 'center', color: 'var(--muted)' }}>
-            {t.loading}
-          </div>
-        </div>
-      </div>
-    );
+    return <CheckoutSkeleton />;
   }
 
-  const channels = state.available_channels || [];
+  const rawChannels = state.available_channels || [];
+  const channels = lastUsedChannel
+    ? [...rawChannels].sort((a, b) => {
+        const aMatch = `${a.chain}:${a.asset}` === lastUsedChannel ? 0 : 1;
+        const bMatch = `${b.chain}:${b.asset}` === lastUsedChannel ? 0 : 1;
+        return aMatch - bMatch;
+      })
+    : rawChannels;
   const isLocallyExpired =
     (state.status === 'created' || state.status === 'pending') &&
     (state.expires_at ? Date.parse(state.expires_at) <= Date.now() : (state.remaining_seconds || 0) <= 0);
   const isPayable = (state.status === 'created' || state.status === 'pending') && !isLocallyExpired;
+  const isCancelled = state.status === 'cancelled';
+  const isUnderpaid = state.status === 'underpaid';
   const isExpired = state.status === 'expired' || isLocallyExpired;
   const isConfirming = state.status === 'detected' || state.status === 'confirming';
   const isPaid = state.status === 'paid' || state.status === 'overpaid';
+  const isOverpaid = state.status === 'overpaid';
+  const stepConfirming = isConfirming || Boolean(walletTxHash);
   const merchantTitle = state.project_name || 'OpenPayGate';
   const networkDisplay = state.chain_name
     ? state.token_standard
@@ -478,33 +567,43 @@ export default function CheckoutPage({
     state.required_confirmations > 0
       ? Math.min(100, Math.round((state.confirmations / state.required_confirmations) * 100))
       : 0;
+  const activeWalletDetected =
+    state.chain_family === 'tron' ? hasTronWallet : state.chain_family === 'solana' ? false : hasEVMWallet;
 
-  const contractCard = state.contract_address ? (
-    <div className="copy-field" style={{ background: 'var(--surface)' }}>
-      <div style={{ minWidth: 0 }}>
-        <div className="copy-field-label" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <IconShield size={12} />
-          <span>{t.tokenContract}</span>
-          <span className="badge badge-neutral mono" style={{ padding: '1px 6px', fontSize: 10.5 }}>
-            {state.asset}{state.token_standard ? ` · ${state.token_standard}` : ''}
-          </span>
+  const contractDisclosure = state.contract_address ? (
+    <CollapsibleSection
+      title={
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <IconShield size={13} />
+          <span>{t.contractSummaryPrefix}</span>
+          <code className="mono" style={{ fontWeight: 700, color: 'var(--primary)' }}>{contractTail}</code>
+        </span>
+      }
+      summary={`${state.asset}${state.token_standard ? ` · ${state.token_standard}` : ''}`}
+    >
+      <div className="copy-field" style={{ background: 'var(--bg)', padding: '10px 12px' }}>
+        <div style={{ minWidth: 0 }}>
+          <div className="copy-field-label">{t.tokenContract}</div>
+          <div className="copy-field-val mono" style={{ fontSize: 11.5 }}>
+            {renderContractAddress(state.contract_address)}
+          </div>
         </div>
-        <div className="copy-field-val mono" style={{ fontSize: 12 }}>
-          {renderContractAddress(state.contract_address)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <button className="btn btn-secondary btn-sm" onClick={() => copyText('contract', state.contract_address || '')}>
+            {copied === 'contract' ? <IconCheck size={14} /> : <IconCopy size={14} />}
+            {copied === 'contract' ? t.copied : t.copyContract}
+          </button>
+          {safeHttpUrl(state.explorer_token_url) && (
+            <a href={safeHttpUrl(state.explorer_token_url)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{ textDecoration: 'none', padding: '0 8px' }} title={t.verifyExplorer}>
+              <IconExternal size={13} />
+            </a>
+          )}
         </div>
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-        <button className="btn btn-secondary btn-sm" onClick={() => copyText('contract', state.contract_address || '')}>
-          {copied === 'contract' ? <IconCheck size={14} /> : <IconCopy size={14} />}
-          {copied === 'contract' ? t.copied : t.copyContract}
-        </button>
-        {safeHttpUrl(state.explorer_token_url) && (
-          <a href={safeHttpUrl(state.explorer_token_url)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm" style={{ textDecoration: 'none', padding: '0 8px' }} title={t.verifyExplorer}>
-            <IconExternal size={13} />
-          </a>
-        )}
-      </div>
-    </div>
+      {state.asset === 'USDT0' && (
+        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>{t.usdt0Hint}</div>
+      )}
+    </CollapsibleSection>
   ) : null;
 
   return (
@@ -551,18 +650,25 @@ export default function CheckoutPage({
 
           {/* Amount Banner */}
           <div className="checkout-amount-banner">
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div className="checkout-fiat">
                 {t.fiatLabel} · {state.fiat_amount} {state.fiat_currency}
               </div>
               {state.expected_amount && state.asset ? (
-                <div className="checkout-crypto mono">
-                  <span>{state.expected_amount}</span>
-                  <span className="checkout-crypto-unit">{state.asset}</span>
-                </div>
+                <>
+                  <div className="checkout-crypto mono">
+                    {renderAmountWithTail(state.expected_amount)}
+                    <span className="checkout-crypto-unit">{state.asset}</span>
+                  </div>
+                  {isPayable && (
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 4 }}>
+                      {t.exactTailHint}
+                    </div>
+                  )}
+                </>
               ) : (
                 <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--muted)', marginTop: 4 }}>
-                  {t.selectNet}
+                  {selectingChannel ? t.switchingNet : t.selectNet}
                 </div>
               )}
             </div>
@@ -580,13 +686,13 @@ export default function CheckoutPage({
           {/* Main Body */}
           <div className="checkout-body">
             {/* Stepper */}
-            {state.status !== 'expired' && state.status !== 'cancelled' && (
+            {!isExpired && !isCancelled && !isUnderpaid && (
               <div className="stepper">
-                <div className={`step-item ${isConfirming || isPaid ? 'done' : 'active'}`}>
+                <div className={`step-item ${stepConfirming || isPaid ? 'done' : 'active'}`}>
                   <div className="step-bar" />
                   <span className="step-label">{t.step1}</span>
                 </div>
-                <div className={`step-item ${isPaid ? 'done' : isConfirming ? 'active' : ''}`}>
+                <div className={`step-item ${isPaid ? 'done' : stepConfirming ? 'active' : ''}`}>
                   <div className="step-bar" />
                   <span className="step-label">{t.step2}</span>
                 </div>
@@ -606,15 +712,22 @@ export default function CheckoutPage({
                 {channels.length > 0 ? (
                   <div className="channel-pills">
                     {channels.map((c) => {
-                      const active = state.chain === c.chain && state.asset === c.asset;
+                      const active = optimisticChannel
+                        ? optimisticChannel.chain === c.chain && optimisticChannel.asset === c.asset
+                        : state.chain === c.chain && state.asset === c.asset;
+                      const isLastUsed = lastUsedChannel === `${c.chain}:${c.asset}` && channels.length > 1;
                       return (
                         <button
                           key={`${c.chain}-${c.asset}`}
                           className={`channel-pill ${active ? 'active' : ''}`}
+                          disabled={selectingChannel}
                           onClick={() => selectChannel(c.chain, c.asset)}
                         >
                           <ChainDot chain={c.chain} />
                           <span>{c.label}</span>
+                          {isLastUsed && !active && (
+                            <span style={{ fontSize: 10, opacity: 0.72 }}>· {t.lastUsed}</span>
+                          )}
                         </button>
                       );
                     })}
@@ -637,7 +750,7 @@ export default function CheckoutPage({
 
             {/* Dual Payment Modes */}
             {isPayable && state.receive_address && (
-              <>
+              <div className={selectingChannel ? 'checkout-stage-syncing' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div className="segmented">
                   <button
                     className={payMode === 'transfer' ? 'active' : ''}
@@ -652,6 +765,11 @@ export default function CheckoutPage({
                   >
                     <IconWallet size={15} />
                     <span>{t.modeWallet}</span>
+                    {activeWalletDetected && (
+                      <span className="badge badge-success" style={{ padding: '1px 6px', fontSize: 10 }}>
+                        {t.walletDetected}
+                      </span>
+                    )}
                   </button>
                 </div>
 
@@ -683,33 +801,32 @@ export default function CheckoutPage({
                       </button>
                     </div>
 
-                    {contractCard}
+                    {contractDisclosure}
 
-                    <div className="callout callout-warn" style={{ flexDirection: 'column', gap: 6 }}>
-                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                        <span style={{ flexShrink: 0, marginTop: 2, display: 'inline-flex' }}>
-                          <IconAlert size={16} />
-                        </span>
-                        <span>
-                          {lang === 'zh' ? (
-                            <>
-                              <strong>{t.wrongAssetWarnPrefix} {networkDisplay} {t.wrongAssetWarnMid} {state.asset}</strong>
-                              {contractTail ? <>（{t.wrongAssetWarnTail} <code className="mono">{contractTail}</code>）</> : null}
-                              。{t.exchangeWarn}
-                            </>
-                          ) : (
-                            <>
-                              <strong>{t.wrongAssetWarnPrefix} {state.asset} {t.wrongAssetWarnMid} {networkDisplay}</strong>
-                              {contractTail ? <> ({t.wrongAssetWarnTail} <code className="mono">{contractTail}</code>)</> : null}
-                              . {t.exchangeWarn}
-                            </>
-                          )}
-                        </span>
+                    <CollapsibleSection title={t.exchangeToggle}>
+                      <div className="callout callout-warn" style={{ flexDirection: 'column', gap: 6, margin: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                          <span style={{ flexShrink: 0, marginTop: 2, display: 'inline-flex' }}>
+                            <IconAlert size={15} />
+                          </span>
+                          <span>
+                            {lang === 'zh' ? (
+                              <>
+                                <strong>{t.wrongAssetWarnPrefix} {networkDisplay} {t.wrongAssetWarnMid} {state.asset}</strong>
+                                {contractTail ? <>（{t.wrongAssetWarnTail} <code className="mono">{contractTail}</code>）</> : null}
+                                。{t.exchangeWarn}
+                              </>
+                            ) : (
+                              <>
+                                <strong>{t.wrongAssetWarnPrefix} {state.asset} {t.wrongAssetWarnMid} {networkDisplay}</strong>
+                                {contractTail ? <> ({t.wrongAssetWarnTail} <code className="mono">{contractTail}</code>)</> : null}
+                                . {t.exchangeWarn}
+                              </>
+                            )}
+                          </span>
+                        </div>
                       </div>
-                      {state.asset === 'USDT0' && (
-                        <div style={{ fontSize: 11.5, opacity: 0.9, paddingLeft: 24 }}>{t.usdt0Hint}</div>
-                      )}
-                    </div>
+                    </CollapsibleSection>
                   </>
                 ) : state.chain_family === 'solana' ? (
                   <div className="qr-stage" style={{ alignItems: 'stretch', gap: 14 }}>
@@ -746,7 +863,7 @@ export default function CheckoutPage({
                         </div>
                       </div>
                     </div>
-                    {contractCard}
+                    {contractDisclosure}
                     <button
                       className="btn btn-primary btn-lg"
                       disabled={walletBusy}
@@ -761,9 +878,14 @@ export default function CheckoutPage({
                           : t.connectAndPayEVM}
                     </button>
                     {walletErr && (
-                      <div className="callout callout-warn">
-                        <IconAlert size={15} />
-                        <span>{walletErr}</span>
+                      <div className="callout callout-warn" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <IconAlert size={15} />
+                          <span>{walletErr}</span>
+                        </span>
+                        <button className="btn btn-secondary btn-sm" onClick={() => setPayMode('transfer')}>
+                          {t.modeTransfer}
+                        </button>
                       </div>
                     )}
                     {walletTxHash && (
@@ -775,11 +897,31 @@ export default function CheckoutPage({
                   </div>
                 )}
 
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 12, color: 'var(--muted)' }}>
-                  <span className="pulse-dot" />
-                  <span>{t.listening}</span>
+                {/* Connection / Live Listening Status */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 12, color: connMode === 'offline' ? 'var(--danger)' : connMode === 'polling' ? 'var(--warn)' : 'var(--muted)' }}>
+                  {connMode === 'live' && (
+                    <>
+                      <span className="pulse-dot" />
+                      <span>{t.listening}</span>
+                    </>
+                  )}
+                  {connMode === 'polling' && (
+                    <>
+                      <IconRefresh size={13} className="spin" />
+                      <span>{t.connPolling}</span>
+                    </>
+                  )}
+                  {connMode === 'offline' && (
+                    <>
+                      <IconWifiOff size={13} />
+                      <span>{t.connOffline}</span>
+                      <button className="btn btn-ghost btn-sm" style={{ height: 24, padding: '0 8px' }} onClick={() => setReloadNonce((n) => n + 1)}>
+                        {t.retryBtn}
+                      </button>
+                    </>
+                  )}
                 </div>
-              </>
+              </div>
             )}
 
             {/* Confirming State */}
@@ -819,7 +961,7 @@ export default function CheckoutPage({
               </div>
             )}
 
-            {/* Paid State */}
+            {/* Paid / Overpaid State */}
             {isPaid && (
               <div className="qr-stage" style={{ gap: 10, padding: '26px 20px', textAlign: 'center' }}>
                 <div
@@ -839,6 +981,21 @@ export default function CheckoutPage({
                 </div>
                 <div style={{ fontSize: 17, fontWeight: 700 }}>{t.paidTitle}</div>
                 <div style={{ fontSize: 13, color: 'var(--muted)' }}>{t.paidSub}</div>
+                {isOverpaid && state.paid_amount && (
+                  <div className="callout callout-success" style={{ width: '100%', justifyContent: 'center', fontSize: 12 }}>
+                    <span>
+                      {lang === 'zh' ? (
+                        <>
+                          {t.overpaidNote}（<strong className="mono">{state.paid_amount} {state.asset}</strong>）
+                        </>
+                      ) : (
+                        <>
+                          {t.overpaidNote} (<strong className="mono">{state.paid_amount} {state.asset}</strong>)
+                        </>
+                      )}
+                    </span>
+                  </div>
+                )}
                 {safeHttpUrl(state.explorer_tx_url) && (
                   <a
                     href={safeHttpUrl(state.explorer_tx_url)}
@@ -857,11 +1014,32 @@ export default function CheckoutPage({
               </div>
             )}
 
+            {/* Underpaid State */}
+            {isUnderpaid && (
+              <div className="callout callout-warn" style={{ flexDirection: 'column', gap: 6, padding: 16 }}>
+                <strong style={{ fontSize: 14 }}>{t.underpaidTitle}</strong>
+                <span>{t.underpaidHint}</span>
+                {state.paid_amount && (
+                  <div className="mono" style={{ fontSize: 12, marginTop: 4 }}>
+                    {lang === 'zh' ? '已收到' : 'Received'}: <strong>{state.paid_amount} {state.asset}</strong> / {lang === 'zh' ? '应付' : 'Expected'}: <strong>{state.expected_amount} {state.asset}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Expired State */}
             {isExpired && (
               <div className="callout callout-danger" style={{ flexDirection: 'column', gap: 6, padding: 16 }}>
                 <strong style={{ fontSize: 14 }}>{t.expiredTitle}</strong>
                 <span>{t.expiredHint}</span>
+              </div>
+            )}
+
+            {/* Cancelled State */}
+            {isCancelled && (
+              <div className="callout callout-danger" style={{ flexDirection: 'column', gap: 6, padding: 16 }}>
+                <strong style={{ fontSize: 14 }}>{t.cancelledTitle}</strong>
+                <span>{t.cancelledHint}</span>
               </div>
             )}
           </div>

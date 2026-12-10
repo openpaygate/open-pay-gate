@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>在线演示 Live Sandbox — OpenPayGate 非托管 USDT/USDC 支付网关</title>
+  <meta name="description" content="免钱包、免登录在线体验 OpenPayGate 真实 Foundry Anvil 私有链沙盒：选择业务场景一键体验多链金额指纹、SSE 实时跳绿、真实 Reorg 回滚、少付孤儿补单与 EasyPay 跳转。" />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#4F46E5" />
+
+  <link rel="canonical" href="https://openpaygate.github.io/zh/demo/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/demo/" />
+  <link rel="alternate" hreflang="en" href="https://openpaygate.github.io/demo/" />
+  <link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/demo/" />
+  <link rel="icon" type="image/svg+xml" href="../../favicon.svg" />
+  <link rel="icon" type="image/x-icon" href="../../favicon.ico" />
+  <link rel="stylesheet" href="../../assets/style.css" />
+  <link rel="stylesheet" href="../../assets/demo.css" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="OpenPayGate" />
+  <meta property="og:title" content="在线演示 Live Sandbox — OpenPayGate" />
+  <meta property="og:description" content="免钱包、免登录在线体验真实 Foundry Anvil 私有链沙盒：防碰撞金额指纹、SSE 实时跳绿、真实 Reorg 回滚与少付孤儿补单。" />
+  <meta property="og:url" content="https://openpaygate.github.io/zh/demo/" />
+  <meta property="og:image" content="https://openpaygate.github.io/assets/og-card.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳至主要内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../" aria-label="OpenPayGate 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="../../assets/brand/openpaygate-mark-white.svg" alt="" width="30" height="30" />
+        </span>
+        <span>OpenPayGate</span>
+        <span class="brand-badge">Live Sandbox</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="主导航">
+        <a href="../">返回官网首页</a>
+        <a href="./" class="active" aria-current="page">在线演示</a>
+        <a href="../#architecture">系统架构</a>
+        <a href="../#quickstart">快速部署</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="btn btn-secondary btn-sm" id="demo-open-palette" type="button" title="打开命令面板 (⌘K / /)">
+          <span>指令</span>
+          <kbd class="demo-kbd">⌘K</kbd>
+        </button>
+        <a class="lang-switch" href="../../demo/" hreflang="en" title="Switch to English">EN</a>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换深浅色主题" title="切换主题">
+          <svg class="theme-icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <svg class="theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+        </button>
+        <button class="icon-btn mobile-menu-btn" id="mobile-menu-btn" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="展开导航菜单">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="demo-hero">
+      <div class="container">
+        <div class="demo-hero-head">
+          <div>
+            <div class="eyebrow">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span>免钱包 · 免登录 · 真实 Foundry Anvil EVM 私有链</span>
+            </div>
+            <h1>30 秒交互体验 OpenPayGate 全链路</h1>
+            <p class="demo-hero-lead">
+              选择你想验证的业务意图与订单金额，一键带参数进入真实 Anvil 沙盒：体验防碰撞金额指纹、SSE 实时跳绿、真实 <code>evm_revert</code> 链重组回滚与少付孤儿补单。
+            </p>
+          </div>
+          <div class="demo-status-pill" id="demo-sandbox-status" role="status" aria-live="polite">
+            <span class="demo-status-dot" aria-hidden="true"></span>
+            <span id="demo-sandbox-status-text">正在探测真实 Anvil 沙盒状态...</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-tight">
+      <div class="container" id="demo-hub-root" data-lang="zh">
+        <div class="demo-hub-grid">
+          <!-- Left: Intent Selector & Launcher -->
+          <div class="demo-card">
+            <div class="demo-card-head">
+              <h2 class="demo-card-title">① 选择业务验证意图</h2>
+              <span style="font-size: 0.8rem; color: var(--text-muted);">按 <kbd class="demo-kbd">1</kbd>–<kbd class="demo-kbd">4</kbd> 速切 · <kbd class="demo-kbd">⌘K</kbd> 指令面板</span>
+            </div>
+
+            <div class="demo-intent-list" role="radiogroup" aria-label="演示意图场景">
+              <button type="button" class="demo-intent-btn" role="radio" aria-checked="true" data-intent="standard">
+                <div class="demo-intent-top">
+                  <span class="demo-intent-name">标准多链直达收款</span>
+                  <span style="display: inline-flex; gap: 5px; align-items: center;">
+                    <span class="demo-intent-tag">主流程</span>
+                    <kbd class="demo-kbd">1</kbd>
+                  </span>
+                </div>
+                <p class="demo-intent-copy">体验防碰撞金额指纹、真实 MockERC20 转账、SSE 跳绿与 HMAC-SHA256 自动验签。</p>
+              </button>
+
+              <button type="button" class="demo-intent-btn" role="radio" aria-checked="false" data-intent="reorg">
+                <div class="demo-intent-top">
+                  <span class="demo-intent-name">防分叉 Reorg 回滚演练</span>
+                  <span style="display: inline-flex; gap: 5px; align-items: center;">
+                    <span class="demo-intent-tag">风控核心</span>
+                    <kbd class="demo-kbd">2</kbd>
+                  </span>
+                </div>
+                <p class="demo-intent-copy">先发起 1-Block 入账，再执行真实 evm_revert 分叉回滚，验证绝不提前放行假单。</p>
+              </button>
+
+              <button type="button" class="demo-intent-btn" role="radio" aria-checked="false" data-intent="orphan">
+                <div class="demo-intent-top">
+                  <span class="demo-intent-name">交易所少付 1U 孤儿补单</span>
+                  <span style="display: inline-flex; gap: 5px; align-items: center;">
+                    <span class="demo-intent-tag">错转兜底</span>
+                    <kbd class="demo-kbd">3</kbd>
+                  </span>
+                </div>
+                <p class="demo-intent-copy">模拟提币扣手续费导致少付，资金自动入孤儿台账，只读后台一键绑定补单。</p>
+              </button>
+
+              <button type="button" class="demo-intent-btn" role="radio" aria-checked="false" data-intent="easypay">
+                <div class="demo-intent-top">
+                  <span class="demo-intent-name">EasyPay 易支付跳转</span>
+                  <span style="display: inline-flex; gap: 5px; align-items: center;">
+                    <span class="demo-intent-tag">零改动</span>
+                    <kbd class="demo-kbd">4</kbd>
+                  </span>
+                </div>
+                <p class="demo-intent-copy">体验独角数卡 / V2Board / XBoard 兼容的 /easypay/submit.php 跳转与 MD5 验签。</p>
+              </button>
+            </div>
+
+            <div class="demo-amount-bar">
+              <span style="font-size: 0.85rem; color: var(--text-muted); font-weight: 600;">订单金额 (USD)：</span>
+              <button type="button" class="demo-amt-pill" data-amount="9.90">$9.90</button>
+              <button type="button" class="demo-amt-pill active" data-amount="19.90">$19.90</button>
+              <button type="button" class="demo-amt-pill" data-amount="49.90">$49.90</button>
+              <button type="button" class="demo-amt-pill" data-amount="99.00">$99.00</button>
+              <input type="text" inputmode="decimal" id="demo-custom-amount" class="demo-amt-input" placeholder="自定义" aria-label="自定义订单金额" />
+            </div>
+
+            <div class="demo-launch-row">
+              <a id="demo-launch-btn" class="btn btn-primary" href="https://demo-openpaygate.web3libs.cn.eu.org/?intent=standard&amount=19.90&lang=zh" target="_blank" rel="noopener noreferrer">
+                ⚡ 启动真实沙盒：体验 $19.90 标准收款 →
+              </a>
+              <a class="btn btn-secondary" href="https://demo-openpaygate.web3libs.cn.eu.org/?lang=zh" target="_blank" rel="noopener noreferrer">
+                直接打开沙盒首页
+              </a>
+            </div>
+
+            <div class="demo-fallback-alert" id="demo-fallback-alert" hidden>
+              <strong>公共沙盒可能正在 6 小时例行冷重置（约 15 秒）或当前网络受限。</strong>
+              你可以稍后刷新重试，或在本地 1 条命令拉起完全一致的 Foundry Anvil 沙盒（见下方技术细节）。
+            </div>
+          </div>
+
+          <!-- Right: Self-Explanatory Live Blueprint -->
+          <div class="demo-card demo-blueprint">
+            <div class="demo-card-head">
+              <h2 class="demo-card-title">② 进入沙盒后将会发生什么</h2>
+              <span class="demo-intent-tag">Base USDC · Anvil #8453</span>
+            </div>
+
+            <div class="demo-fingerprint-bar">
+              <div>
+                <div style="font-size: 0.76rem; color: var(--text-muted);">示例金额指纹（基准价 + 防碰撞尾数）</div>
+                <div class="demo-fp-amount">
+                  <span id="demo-fp-base">19.90</span><span id="demo-fp-tail" class="demo-fp-tail">76</span>
+                  <span style="font-size: 0.85rem; color: var(--text-muted); font-weight: 600;">USDC</span>
+                </div>
+              </div>
+              <span style="font-size: 0.76rem; color: var(--text-muted);">SQLite 唯一索引锁定</span>
+            </div>
+
+            <ol class="demo-steps-timeline" id="demo-steps-list"></ol>
+          </div>
+        </div>
+
+        <!-- Progressive Disclosure: L2 Technical Specs & Local Docker -->
+        <details class="demo-disclosure-details">
+          <summary>
+            <span>沙盒技术规格、安全边界与本地 1 条命令部署同款 Anvil 沙盒</span>
+            <span style="font-size: 0.8rem; color: var(--text-muted);">按需展开 ▾</span>
+          </summary>
+          <div class="demo-disclosure-content">
+            <div class="demo-spec-box">
+              <h3>真实私有链 + 100% 非托管</h3>
+              <p>沙盒运行在真实的 Foundry Anvil 节点（Chain ID <code>8453</code>），仅配置了只读观察地址 <code>0x7099...79C8</code>，永不触碰任何私钥。</p>
+            </div>
+            <div class="demo-spec-box">
+              <h3>只读隔离与 6 小时冷重置</h3>
+              <p>管理后台启用 <code>DEMO_READ_ONLY</code> 隔离保护（放行孤儿一键补单演练），每 6 小时自动冷重置清空数据，所有突变操作受限流保护。</p>
+            </div>
+            <div class="demo-spec-box" style="grid-column: 1 / -1;">
+              <h3>本地 1 条命令拉起同款沙盒（含 Web 水龙头 :8546）</h3>
+              <div class="quick-cmd" style="margin: 8px 0 0;">
+                <span class="cmd-prompt" aria-hidden="true">$</span>
+                <code id="demo-docker-cmd">git clone https://github.com/openpaygate/openpaygate.git &amp;&amp; cd openpaygate &amp;&amp; docker compose -f docker-compose.test.yml up dev</code>
+                <button class="copy-btn" type="button" data-copy="demo-docker-cmd" data-copied="已复制!">
+                  <span class="copy-label">复制命令</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-bottom" style="border-top: none; padding-top: 0;">
+        <span>© 2026 OpenPayGate Contributors · AGPL-3.0 开源</span>
+        <span><a href="../">返回官网首页</a> · <a href="https://github.com/openpaygate/openpaygate" target="_blank" rel="noopener noreferrer">GitHub 源码</a></span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Command Palette -->
+  <div class="demo-palette-backdrop" id="demo-palette" aria-hidden="true" role="dialog" aria-label="演示命令面板">
+    <div class="demo-palette-dialog">
+      <div class="demo-palette-input-wrap">
+        <input id="demo-palette-input" class="demo-palette-input" type="text" placeholder="搜索意图场景或指令（回车直达真实沙盒）..." />
+        <kbd class="demo-kbd">ESC</kbd>
+      </div>
+      <div class="demo-palette-list" id="demo-palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Undo Toast -->
+  <div class="demo-toast" id="demo-toast" role="status" aria-live="polite">
+    <div class="demo-toast-row">
+      <span id="demo-toast-msg"></span>
+      <button type="button" class="btn btn-primary btn-sm" id="demo-toast-undo">撤销 (Z)</button>
+    </div>
+  </div>
+
+  <script src="../../assets/app.js" defer></script>
+  <script src="../../assets/demo.js" defer></script>
+</body>
+</html>

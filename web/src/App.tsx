@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { DemoBanner, DemoLang, useDemoRuntime } from './lib/demoRuntime';
+import { AdminBootSkeleton, CheckoutSkeleton } from './lib/ui';
 
 const AdminPage = lazy(() => import('./AdminPage'));
 const CheckoutPage = lazy(() => import('./CheckoutPage'));
@@ -12,6 +13,8 @@ export default function App() {
     localStorage.getItem('opg_theme') === 'dark' ? 'dark' : 'light'
   );
   const [lang, setLang] = useState<DemoLang>(() => {
+    const qLang = new URLSearchParams(window.location.search).get('lang');
+    if (qLang === 'zh' || qLang === 'en') return qLang;
     const saved = localStorage.getItem('opg_lang') || localStorage.getItem('opg_admin_lang');
     if (saved === 'zh' || saved === 'en') return saved;
     return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
@@ -37,7 +40,7 @@ export default function App() {
   if (path.startsWith('/checkout/')) {
     const token = path.replace('/checkout/', '').split('/')[0];
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={<CheckoutSkeleton />}>
         {runtime && <DemoBanner runtime={runtime} lang={lang} />}
         <CheckoutPage
           token={token}
@@ -53,7 +56,7 @@ export default function App() {
 
   if (demoMode && (path === '/' || path === '')) {
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={<AdminBootSkeleton />}>
         {runtime && <DemoBanner runtime={runtime} lang={lang} />}
         <DemoLandingPage
           runtime={runtime!}
@@ -67,11 +70,11 @@ export default function App() {
   }
 
   if (loading && (path === '/' || path === '')) {
-    return null;
+    return <AdminBootSkeleton />;
   }
 
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<AdminBootSkeleton />}>
       {runtime && <DemoBanner runtime={runtime} lang={lang} />}
       <AdminPage theme={theme} onToggleTheme={toggleTheme} demoMode={demoMode} />
     </Suspense>

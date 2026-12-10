@@ -53,6 +53,13 @@ export const IconMoon = ({ size = 15 }: IconProps) => svg(size, <path d="M21 12.
 export const IconLogOut = ({ size = 15 }: IconProps) => svg(size, <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></>);
 export const IconClose = ({ size = 16 }: IconProps) => svg(size, <><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></>);
 export const IconClock = ({ size = 14 }: IconProps) => svg(size, <><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></>);
+export const IconSearch = ({ size = 15 }: IconProps) => svg(size, <><circle cx="11" cy="11" r="7" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></>);
+export const IconChevronDown = ({ size = 14 }: IconProps) => svg(size, <polyline points="6 9 12 15 18 9" />);
+export const IconChevronRight = ({ size = 14 }: IconProps) => svg(size, <polyline points="9 18 15 12 9 6" />);
+export const IconUndo = ({ size = 14 }: IconProps) => svg(size, <><path d="M3 7v6h6" /><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" /></>);
+export const IconCommand = ({ size = 14 }: IconProps) => svg(size, <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z" />);
+export const IconSparkles = ({ size = 15 }: IconProps) => svg(size, <><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z" /></>);
+export const IconWifiOff = ({ size = 14 }: IconProps) => svg(size, <><line x1="2" y1="2" x2="22" y2="22" /><path d="M8.5 16.5a5 5 0 0 1 7 0" /><path d="M2 8.82a15 15 0 0 1 4.17-2.65" /><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76" /><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68" /><path d="M5 13a10 10 0 0 1 5.24-2.76" /><line x1="12" y1="20" x2="12.01" y2="20" /></>);
 
 export const CHAIN_COLORS: Record<string, string> = {
   tron: '#eb0029', solana: '#9945ff', bsc: '#f0b90b',

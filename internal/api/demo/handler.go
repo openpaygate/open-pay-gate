@@ -65,9 +65,10 @@ type Handler struct {
 	httpClient *http.Client
 	startedAt  time.Time
 
-	reorgMu   sync.Mutex
-	webhookMu sync.RWMutex
-	events    []WebhookEventRecord
+	reorgMu          sync.Mutex
+	hasReorgSnapshot bool
+	webhookMu        sync.RWMutex
+	events           []WebhookEventRecord
 }
 
 func NewHandler(opts Options) *Handler {
@@ -235,6 +236,7 @@ func (h *Handler) Routes() chi.Router {
 		r.Post("/orders", h.handleCreateDemoOrder)
 		r.Post("/easypay-url", h.handleCreateEasyPayURL)
 		r.Post("/pay", h.handleDemoPay)
+		r.Post("/mine", h.handleDemoMine)
 		r.Post("/reorg", h.handleDemoReorg)
 	})
 
@@ -250,6 +252,10 @@ func (h *Handler) handleRuntime(w http.ResponseWriter, r *http.Request) {
 		ramMiB = math.Round(float64(samples[0].Value.Uint64())/(1024*1024)*10) / 10
 	}
 
+	h.reorgMu.Lock()
+	canReorg := h.hasReorgSnapshot
+	h.reorgMu.Unlock()
+
 	nextReset := nextResetBoundary(time.Now().UTC(), h.opts.ResetHours)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"demo_mode":                true,
@@ -259,6 +265,7 @@ func (h *Handler) handleRuntime(w http.ResponseWriter, r *http.Request) {
 		"reset_hours":              h.opts.ResetHours,
 		"next_reset_at":            nextReset.Format(time.RFC3339),
 		"webhook_receiver_enabled": h.opts.WebhookReceiverEnabled,
+		"can_reorg":                canReorg,
 	})
 }
 
@@ -507,9 +514,46 @@ func (h *Handler) handleDemoPay(w http.ResponseWriter, r *http.Request) {
 	if autoMineBlocks > 0 {
 		_, _, _ = h.postFaucet(r.Context(), fmt.Sprintf("/api/mine?blocks=%d", autoMineBlocks), nil)
 	}
+	h.reorgMu.Lock()
+	if mode == "confirming" {
+		h.hasReorgSnapshot = true
+	} else if mode == "exact" {
+		h.hasReorgSnapshot = false
+	}
+	h.reorgMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"order_id": o.ID, "mode": mode, "sent_amount": amount.String(),
 		"mined_blocks": autoMineBlocks, "tx_hash": faucetOut["tx_hash"], "block_number": faucetOut["block_number"],
+		"can_reorg": mode == "confirming",
+	})
+}
+
+func (h *Handler) handleDemoMine(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Blocks int `json:"blocks"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req)
+	}
+	blocks := req.Blocks
+	if blocks <= 0 {
+		blocks = 20
+	}
+	if blocks > 30 {
+		blocks = 30
+	}
+	out, status, err := h.postFaucet(r.Context(), fmt.Sprintf("/api/mine?blocks=%d", blocks), nil)
+	if err != nil {
+		writeErr(w, status, err.Error())
+		return
+	}
+	h.reorgMu.Lock()
+	h.hasReorgSnapshot = false
+	h.reorgMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mined_blocks": blocks,
+		"block_number": out["block_number"],
+		"can_reorg":    false,
 	})
 }
 
@@ -522,9 +566,11 @@ func (h *Handler) handleDemoReorg(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err.Error())
 		return
 	}
+	h.hasReorgSnapshot = false
 	writeJSON(w, http.StatusOK, map[string]any{
 		"reverted_tx": out["reverted_tx"], "block_number": out["block_number"],
-		"message": "Chain reorg triggered via evm_revert. Scanner will detect dropped tx on next poll (~4s).",
+		"can_reorg": false,
+		"message":   "Chain reorg triggered via evm_revert. Scanner will detect dropped tx on next poll (~4s).",
 	})
 }
 

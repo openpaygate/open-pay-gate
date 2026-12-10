@@ -20,6 +20,8 @@
 
 ## Key Pages & Documentation
 - [Live Interactive Sandbox Demo](https://demo-openpaygate.web3libs.cn.eu.org)
+- [Demo Hub & Scenario Launcher (English)](https://openpaygate.github.io/demo/)
+- [Demo Hub & Scenario Launcher (中文)](https://openpaygate.github.io/zh/demo/)
 - [Official Website (English)](https://openpaygate.github.io/)
 - [Official Website (简体中文)](https://openpaygate.github.io/zh/)
 - [Full Technical Specification for LLMs](https://openpaygate.github.io/llms-full.txt)

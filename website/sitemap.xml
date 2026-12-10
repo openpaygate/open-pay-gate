@@ -4,16 +4,30 @@
   xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://openpaygate.github.io/</loc>
-    <lastmod>2026-12-08</lastmod>
+    <lastmod>2026-12-10</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.github.io/" />
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/" />
   </url>
   <url>
     <loc>https://openpaygate.github.io/zh/</loc>
-    <lastmod>2026-12-08</lastmod>
+    <lastmod>2026-12-10</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.github.io/" />
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/" />
+  </url>
+  <url>
+    <loc>https://openpaygate.github.io/demo/</loc>
+    <lastmod>2026-12-10</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.github.io/demo/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/demo/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/demo/" />
+  </url>
+  <url>
+    <loc>https://openpaygate.github.io/zh/demo/</loc>
+    <lastmod>2026-12-10</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://openpaygate.github.io/demo/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://openpaygate.github.io/zh/demo/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://openpaygate.github.io/demo/" />
   </url>
 </urlset>

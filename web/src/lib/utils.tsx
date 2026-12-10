@@ -56,10 +56,12 @@ export function CountdownText({
   expiresAt,
   fallbackSeconds = 0,
   active,
+  urgentThreshold = 120,
 }: {
   expiresAt?: string;
   fallbackSeconds?: number;
   active: boolean;
+  urgentThreshold?: number;
 }) {
   const compute = () => {
     if (expiresAt) {
@@ -78,5 +80,10 @@ export function CountdownText({
     return () => window.clearInterval(id);
   }, [expiresAt, fallbackSeconds, active]);
 
-  return <>{formatMMSS(sec)}</>;
+  const urgent = active && sec > 0 && sec <= urgentThreshold;
+  return (
+    <span style={urgent ? { color: 'var(--warn)', fontWeight: 700 } : undefined}>
+      {formatMMSS(sec)}
+    </span>
+  );
 }
