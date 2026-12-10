@@ -234,9 +234,26 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 		return
 	}
 
+	if latest < cursor {
+		// Chain tip regressed below stored cursor (e.g. deep reorg, Anvil evm_revert, or sandbox restart).
+		// Rewind cursor so the new canonical tip is scanned and confirming transactions are re-checked immediately.
+		slog.Warn("chain tip regressed below scanner cursor; rewinding cursor",
+			"chain", chainID, "latest", latest, "cursor", cursor)
+		rewound := uint64(0)
+		if latest > 0 {
+			rewound = latest - 1
+		}
+		if err := m.store.UpsertScannerCursor(ctx, chainID, rewound); err != nil {
+			slog.Error("rewind scanner cursor failed", "chain", chainID, "err", err)
+			return
+		}
+		cursor = rewound
+		*lastConfirmedTip = 0
+	}
+
 	if latest <= cursor {
 		// Only advance confirmations if tip actually changed since last check (prevents redundant RPC polling).
-		if latest > *lastConfirmedTip {
+		if latest != *lastConfirmedTip {
 			if err := m.handler.AdvanceConfirmations(ctx, chainID, latest, sc); err != nil {
 				slog.Warn("advance confirmations failed", "chain", chainID, "err", err)
 			} else {
@@ -254,6 +271,13 @@ func (m *Manager) scanOnce(ctx context.Context, sc domain.ChainScanner, lastConf
 		return
 	}
 	if len(watchAddrs) == 0 {
+		if latest != *lastConfirmedTip {
+			if err := m.handler.AdvanceConfirmations(ctx, chainID, latest, sc); err != nil {
+				slog.Warn("advance confirmations failed", "chain", chainID, "err", err)
+			} else {
+				*lastConfirmedTip = latest
+			}
+		}
 		if err := m.store.UpsertScannerCursor(ctx, chainID, latest); err != nil {
 			slog.Error("advance idle cursor failed", "chain", chainID, "err", err)
 			return

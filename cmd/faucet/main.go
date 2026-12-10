@@ -39,8 +39,10 @@ type rpcClient struct {
 	endpoint string
 	http     *http.Client
 
+	opMu           sync.Mutex // serializes mutating Anvil RPC sequences (snapshot/tx/mine/revert)
 	mu             sync.Mutex
 	lastSnapshotID string
+	lastSnapshotAt time.Time
 	lastTxHash     string
 }
 
@@ -100,6 +102,19 @@ func (c *rpcClient) blockNumber() (uint64, error) {
 	return parseHexUint(hexStr), nil
 }
 
+func (c *rpcClient) hasContractCode(addr string) (bool, error) {
+	res, err := c.call("eth_getCode", addr, "latest")
+	if err != nil {
+		return false, err
+	}
+	var code string
+	if err := json.Unmarshal(res, &code); err != nil {
+		return false, err
+	}
+	trimmed := strings.TrimSpace(strings.ToLower(code))
+	return trimmed != "" && trimmed != "0x", nil
+}
+
 func (c *rpcClient) chainID() (uint64, error) {
 	res, err := c.call("eth_chainId")
 	if err != nil {
@@ -146,14 +161,17 @@ func main() {
 			return
 		}
 		cid, _ := client.chainID()
+		contractsReady, _ := client.hasContractCode(baseUSDCAddr)
 		client.mu.Lock()
 		snap := client.lastSnapshotID
+		snapValid := snap != "" && time.Since(client.lastSnapshotAt) <= 10*time.Minute
 		tx := client.lastTxHash
 		client.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"block_number":     blk,
 			"chain_id":         cid,
-			"has_reorg_target": snap != "",
+			"contracts_ready":  contractsReady,
+			"has_reorg_target": snapValid,
 			"last_tx_hash":     tx,
 		})
 	})
@@ -164,9 +182,10 @@ func main() {
 			return
 		}
 		var req struct {
-			Token  string `json:"token"`
-			To     string `json:"to"`
-			Amount string `json:"amount"`
+			Token    string `json:"token"`
+			To       string `json:"to"`
+			Amount   string `json:"amount"`
+			Snapshot *bool  `json:"snapshot"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -198,10 +217,27 @@ func main() {
 			contract, decimals = baseUSDCAddr, 6
 		}
 
-		// Take an evm_snapshot right before broadcasting so the user can test a real chain reorg.
+		client.opMu.Lock()
+		defer client.opMu.Unlock()
+
+		// Guard against Anvil restarting without anvil-init (empty address would silently accept a 21k-gas tx with 0 Transfer logs).
+		hasCode, codeErr := client.hasContractCode(contract)
+		if codeErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": codeErr.Error()})
+			return
+		}
+		if !hasCode {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "sandbox MockERC20 contract missing on Anvil (node restarted without init); please reset sandbox"})
+			return
+		}
+
+		// Take an evm_snapshot right before broadcasting only when requested (defaults to true for standalone faucet UI).
+		takeSnapshot := req.Snapshot == nil || *req.Snapshot
 		var snapID string
-		if snapRes, err := client.call("evm_snapshot"); err == nil {
-			_ = json.Unmarshal(snapRes, &snapID)
+		if takeSnapshot {
+			if snapRes, err := client.call("evm_snapshot"); err == nil {
+				_ = json.Unmarshal(snapRes, &snapID)
+			}
 		}
 
 		rawInt := amt.Shift(decimals).BigInt()
@@ -226,8 +262,12 @@ func main() {
 		blk, _ := client.blockNumber()
 
 		client.mu.Lock()
-		if snapID != "" {
+		if takeSnapshot && snapID != "" {
 			client.lastSnapshotID = snapID
+			client.lastSnapshotAt = time.Now()
+		} else {
+			client.lastSnapshotID = ""
+			client.lastSnapshotAt = time.Time{}
 		}
 		client.lastTxHash = txHash
 		client.mu.Unlock()
@@ -240,6 +280,9 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/mine", func(w http.ResponseWriter, r *http.Request) {
+		client.opMu.Lock()
+		defer client.opMu.Unlock()
+
 		n, _ := strconv.Atoi(r.URL.Query().Get("blocks"))
 		if n <= 0 {
 			n = 20
@@ -249,29 +292,54 @@ func main() {
 			return
 		}
 		blk, _ := client.blockNumber()
+		client.mu.Lock()
+		client.lastSnapshotID = ""
+		client.lastSnapshotAt = time.Time{}
+		client.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"block_number": blk, "mined": n})
 	})
 
 	mux.HandleFunc("/api/reorg", func(w http.ResponseWriter, r *http.Request) {
+		client.opMu.Lock()
+		defer client.opMu.Unlock()
+
 		client.mu.Lock()
 		snapID := client.lastSnapshotID
+		snapAt := client.lastSnapshotAt
 		lastTx := client.lastTxHash
+		if snapID != "" && time.Since(snapAt) > 10*time.Minute {
+			client.lastSnapshotID = ""
+			client.lastSnapshotAt = time.Time{}
+			snapID = ""
+		}
 		client.mu.Unlock()
 
 		if snapID == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no recent faucet transfer snapshot available to reorg"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no recent 1-block transfer snapshot available to reorg (send a 1-block confirming transfer first)"})
 			return
 		}
+		preReorgBlk, _ := client.blockNumber()
 		if _, err := client.call("evm_revert", snapID); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
 		}
-		// Mine 2 empty blocks on the canonical fork to replace the reverted block height
-		_, _ = client.call("anvil_mine", "0x2")
+		revertedBlk, _ := client.blockNumber()
+		// Mine enough empty blocks on the canonical fork to strictly surpass pre-reorg height (longest-chain rule).
+		mineBlocks := uint64(2)
+		if preReorgBlk >= revertedBlk {
+			if needed := preReorgBlk - revertedBlk + 1; needed > mineBlocks {
+				mineBlocks = needed
+			}
+		}
+		if mineBlocks > 50 {
+			mineBlocks = 50
+		}
+		_, _ = client.call("anvil_mine", fmt.Sprintf("0x%x", mineBlocks))
 		blk, _ := client.blockNumber()
 
 		client.mu.Lock()
 		client.lastSnapshotID = ""
+		client.lastSnapshotAt = time.Time{}
 		client.mu.Unlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{

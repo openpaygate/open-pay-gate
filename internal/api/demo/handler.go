@@ -67,6 +67,7 @@ type Handler struct {
 
 	reorgMu          sync.Mutex
 	hasReorgSnapshot bool
+	reorgSnapshotAt  time.Time
 	webhookMu        sync.RWMutex
 	events           []WebhookEventRecord
 }
@@ -253,6 +254,10 @@ func (h *Handler) handleRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.reorgMu.Lock()
+	if h.hasReorgSnapshot && time.Since(h.reorgSnapshotAt) > 10*time.Minute {
+		h.hasReorgSnapshot = false
+		h.reorgSnapshotAt = time.Time{}
+	}
 	canReorg := h.hasReorgSnapshot
 	h.reorgMu.Unlock()
 
@@ -504,8 +509,11 @@ func (h *Handler) handleDemoPay(w http.ResponseWriter, r *http.Request) {
 		tokenKey = "bsc_usdc"
 	}
 
-	faucetOut, status, err := h.postFaucet(r.Context(), "/api/transfer", map[string]string{
-		"token": tokenKey, "to": o.ReceiveAddress, "amount": amount.String(),
+	faucetOut, status, err := h.postFaucet(r.Context(), "/api/transfer", map[string]any{
+		"token":    tokenKey,
+		"to":       o.ReceiveAddress,
+		"amount":   amount.String(),
+		"snapshot": mode == "confirming",
 	})
 	if err != nil {
 		writeErr(w, status, err.Error())
@@ -515,10 +523,11 @@ func (h *Handler) handleDemoPay(w http.ResponseWriter, r *http.Request) {
 		_, _, _ = h.postFaucet(r.Context(), fmt.Sprintf("/api/mine?blocks=%d", autoMineBlocks), nil)
 	}
 	h.reorgMu.Lock()
-	if mode == "confirming" {
-		h.hasReorgSnapshot = true
-	} else if mode == "exact" {
-		h.hasReorgSnapshot = false
+	h.hasReorgSnapshot = mode == "confirming"
+	if h.hasReorgSnapshot {
+		h.reorgSnapshotAt = time.Now()
+	} else {
+		h.reorgSnapshotAt = time.Time{}
 	}
 	h.reorgMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -549,6 +558,7 @@ func (h *Handler) handleDemoMine(w http.ResponseWriter, r *http.Request) {
 	}
 	h.reorgMu.Lock()
 	h.hasReorgSnapshot = false
+	h.reorgSnapshotAt = time.Time{}
 	h.reorgMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mined_blocks": blocks,
@@ -567,6 +577,7 @@ func (h *Handler) handleDemoReorg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.hasReorgSnapshot = false
+	h.reorgSnapshotAt = time.Time{}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"reverted_tx": out["reverted_tx"], "block_number": out["block_number"],
 		"can_reorg": false,

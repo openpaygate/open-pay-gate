@@ -241,6 +241,10 @@ func (h *Handler) streamCheckoutEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Subscribe BEFORE reading initial state so transitions occurring between snapshot and stream start are never lost.
+	updates, unsub := h.hub.Subscribe(token)
+	defer unsub()
+
 	// Validate checkout token BEFORE writing 200 text/event-stream headers.
 	initialState, err := h.buildCheckoutState(r.Context(), token)
 	if err != nil {
@@ -272,9 +276,6 @@ func (h *Handler) streamCheckoutEvents(w http.ResponseWriter, r *http.Request) {
 	if sendState(initialState) {
 		return
 	}
-
-	updates, unsub := h.hub.Subscribe(token)
-	defer unsub()
 
 	heartbeat := time.NewTicker(sseHeartbeatFreq)
 	defer heartbeat.Stop()

@@ -237,6 +237,11 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 				continue
 			}
 
+			oldBlkNum := ct.BlockNumber
+			oldBlkHash := ct.BlockHash
+			oldConfs := ct.Confirmations
+			oldReorged := ct.IsReorged
+
 			isReorged := res.reverted || res.blkNum == 0 || (res.blkHash != "" && ct.BlockHash != "" && res.blkHash != ct.BlockHash)
 			if isReorged {
 				ct.IsReorged = true
@@ -260,6 +265,7 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 				ct.Confirmations = newConfs
 			}
 
+			txUpdated := ct.BlockNumber != oldBlkNum || ct.BlockHash != oldBlkHash || ct.Confirmations != oldConfs || ct.IsReorged != oldReorged
 			if err := tx.UpsertChainTransaction(ctx, ct); err != nil {
 				return err
 			}
@@ -271,7 +277,7 @@ func (s *Service) AdvanceConfirmations(ctx context.Context, chainID string, late
 			if err != nil {
 				return err
 			}
-			if changed {
+			if changed || txUpdated {
 				fx.changedTokens = append(fx.changedTokens, o.CheckoutToken)
 			}
 			if eventType != "" {

@@ -25,10 +25,9 @@ type txBlockInfo struct {
 }
 
 type Scanner struct {
-	rpc        *scanner.RPCClient
-	tokens     []chain.TokenMeta
-	txCache    *scanner.LRUCache[string, txBlockInfo]
-	blockCache *scanner.LRUCache[uint64, string]
+	rpc     *scanner.RPCClient
+	tokens  []chain.TokenMeta
+	txCache *scanner.LRUCache[string, txBlockInfo]
 
 	mu         sync.Mutex
 	lastSeenTS map[string]int64
@@ -53,7 +52,6 @@ func NewScanner(rpcURLs []string, apiKey string) (*Scanner, error) {
 		rpc:        scanner.NewRPCClient(rpcURLs, 12*time.Second, headers),
 		tokens:     tokens,
 		txCache:    scanner.NewLRUCache[string, txBlockInfo](5000),
-		blockCache: scanner.NewLRUCache[uint64, string](2048),
 		lastSeenTS: make(map[string]int64),
 	}, nil
 }
@@ -229,17 +227,12 @@ func (s *Scanner) GetTxStatus(ctx context.Context, txHash string) (uint64, strin
 }
 
 func (s *Scanner) lookupBlockHash(ctx context.Context, blockNum uint64) string {
-	if h, ok := s.blockCache.Get(blockNum); ok {
-		return h
-	}
+	// Always fetch canonical blockID without stale caching so reorg blockHash mismatches are detected.
 	var resp struct {
 		BlockID string `json:"blockID"`
 	}
 	if err := s.rpc.DoJSON(ctx, "POST", "/wallet/getblockbynum", map[string]uint64{"num": blockNum}, &resp); err != nil {
 		return ""
-	}
-	if resp.BlockID != "" {
-		s.blockCache.Put(blockNum, resp.BlockID)
 	}
 	return resp.BlockID
 }
