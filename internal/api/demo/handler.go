@@ -686,8 +686,15 @@ func (h *Handler) processMockWebhook(ctx context.Context, r *http.Request) (int,
 	var parsed struct {
 		Event   string `json:"event"`
 		OrderID string `json:"order_id"`
+		Data    struct {
+			OrderID string `json:"order_id"`
+		} `json:"data"`
 	}
 	_ = json.Unmarshal(rawBody, &parsed)
+	orderID := parsed.OrderID
+	if orderID == "" {
+		orderID = parsed.Data.OrderID
+	}
 
 	headers := map[string]string{
 		"X-Webhook-Id":        whID,
@@ -696,7 +703,7 @@ func (h *Handler) processMockWebhook(ctx context.Context, r *http.Request) (int,
 	}
 	h.recordWebhookEvent(WebhookEventRecord{
 		ID:         "whrec_" + recID,
-		OrderID:    parsed.OrderID,
+		OrderID:    orderID,
 		EventType:  parsed.Event,
 		Protocol:   "hmac_sha256",
 		Verified:   verified,
